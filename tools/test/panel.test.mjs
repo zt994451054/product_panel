@@ -980,6 +980,8 @@ test('a defect caught by a production acceptance case can be verified after the 
   r.ok('case', 'result', ...V, '--case', ac, '--result', 'fail', '--actual', '提交预约返回 500', '--by', 'ai', '--at', '2026-10-07T12:00')
   const bug = r.ok('defect', 'open', ...V, '--title', '线上提交预约 500', '--severity', 'P0', '--found-in', 'acceptance', '--case', ac, '--by', 'ai', '--at', '2026-10-07T12:10').match(/编号：(\S+?)[（。]/)[1]
   r.ok('stage', 'rollback', ...V, '--from', 'release', '--to', 'dev', '--reason', '线上 500', '--ref', bug, '--quote', '退回去修', '--by', 'xiaolin', '--at', '2026-10-07T13:00')
+  // Going back to development: the old passes no longer count as a self-test of the fix.
+  assert.equal(r.state().versions[0].cases.find((x) => x.id === tc).status, 'regress')
   r.ok('defect', 'status', ...V, '--defect', bug, '--to', 'fixing', '--by', 'ai', '--at', '2026-10-08T10:00')
   r.ok('defect', 'status', ...V, '--defect', bug, '--to', 'fixed', '--by', 'ai', '--at', '2026-10-08T11:00')
   // The acceptance case cannot run outside the release stage, so the fix is verified in the test environment, in words.

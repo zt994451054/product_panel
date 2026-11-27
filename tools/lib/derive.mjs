@@ -181,6 +181,8 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
         if (v.stages[e.to].untracked) { bad(`「${STAGE_NAME[e.to]}」在接入面板前就完成了，没有跟踪，不能退回到它`); continue }
         if (v.open) v.stages[v.open].intervals.at(-1).to = e.at
         for (let i = ti; i <= fi; i++) v.stages[flow[i]].signoff = null
+        // Going back to development (or earlier) means the code changes: a pass from before is not a self-test of what comes next.
+        if (ti <= flow.indexOf('dev')) for (const c of v.cases.values()) if (c.status === 'pass' && c.type !== 'acceptance') { c.status = 'regress'; c.why = `版本从「${STAGE_NAME[e.from]}」退回，改动后要重新执行` }
         v.stages[e.from].rollbacks += 1
         v.stages[e.to].intervals.push({ from: e.at, to: null }); v.open = e.to; v.rollbacks.push(e); break
       }
