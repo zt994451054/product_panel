@@ -24,6 +24,7 @@ export const CHANGE_TARGETS = {
 }
 export const PROD_STATUS = { undecided: '还没定怎么处理', planned: '待修复', fixing: '修复中', fixed: '已修复', closed: '不修，已关闭' }
 export const REQ_STATUS = { pending: '待评审', confirmed: '已确认', planned: '已纳入版本', released: '已上线', deferred: '已推迟', rejected: '已拒绝' }
+export const OPS_STATUS = { analyzing: '分析中', tested: '测试环境已验证', untested: '没在测试环境验证，使用者决定继续', executed: '生产已执行，等验证和确认', rolledback: '已回滚', done: '已完成', cancelled: '已取消' }
 export const PROD_STRATEGY = { hotfix: '立即热修复', maintenance: '纳入维护版本', product: '纳入产品版本' }
 export const DEFECT_FOUND = { self_test: '开发自测', test: '测试', prod_verify: '生产业务验证', acceptance: '生产验收' }
 export const MODES = ['auto', 'review_human', 'human'] // loosest to strictest
@@ -45,7 +46,7 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
   const hours = (a, b) => (Date.parse(b) - Date.parse(a)) / 3600000
   const later = (a, b) => (Date.parse(a) > Date.parse(b) ? a : b), earlier = (a, b) => (Date.parse(a) < Date.parse(b) ? a : b)
 
-  const project = { info: null, members: new Map(), settings: { ...DEFAULT_SETTINGS }, settingHistory: [], config: new Map(), modules: new Map(), deploys: [], prods: new Map(), reqs: new Map(), conflicts: [] }
+  const project = { info: null, members: new Map(), settings: { ...DEFAULT_SETTINGS }, settingHistory: [], config: new Map(), modules: new Map(), deploys: [], prods: new Map(), reqs: new Map(), ops: new Map(), conflicts: [] }
   const versions = new Map(), signoffs = []
   // Ledger numbers (requirement items, defects) are unique across the whole project, whatever version they sit in.
   const ledger = new Map()
@@ -88,6 +89,18 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
           else if (p.closed) bad(`生产缺陷 ${e.prod} 已经关闭，这条没有生效`)
           else if (e.type === 'prod_close') p.closed = { by: e.by, quote: e.quote, reason: e.reason, at: e.at }
           else { p.severity = e.severity; p.confirmed = true; p.decision = { strategy: e.strategy, target: e.target ?? null, by: e.by, quote: e.quote, at: e.at } }
+          break
+        }
+        // Changes to how the product runs (not what it does): tried in a test environment, approved, executed, verified, confirmed.
+        case 'ops_open': if (project.ops.has(e.ops)) bad(`运维变更编号 ${e.ops} 已经登记过，这条没有生效`); else project.ops.set(e.ops, { id: e.ops, title: e.title, reason: e.reason ?? null, from: e.from ?? null, scope: e.scope ?? null, at: e.at, by: e.recorded_by, status: 'analyzing', test: null, exec: null, rollback: null, closed: null }); break
+        case 'ops_test': case 'ops_execute': case 'ops_rollback': case 'ops_close': {
+          const o = project.ops.get(e.ops)
+          if (!o) bad(`运维变更 ${e.ops} 没有登记`)
+          else if (o.closed) bad(`运维变更 ${e.ops} 已经关闭，这条没有生效`)
+          else if (e.type === 'ops_test') { o.test = e.skipped ? { skipped: true, by: e.by, quote: e.quote, reason: e.reason ?? null, at: e.at } : { evidence: e.evidence, at: e.at }; if (!o.exec) o.status = e.skipped ? 'untested' : 'tested' }
+          else if (e.type === 'ops_execute') { o.exec = { by: e.approved.by, quote: e.approved.quote, checked: e.checked ?? null, irreversible: !!e.irreversible, at: e.at }; o.rollback = null; o.status = 'executed' }
+          else if (e.type === 'ops_rollback') { o.rollback = { reason: e.reason, by: e.approved?.by ?? null, quote: e.approved?.quote ?? null, at: e.at }; o.status = 'rolledback' }
+          else { o.closed = { by: e.by, quote: e.quote, evidence: e.evidence ?? null, reason: e.reason ?? null, at: e.at }; o.status = o.status === 'executed' ? 'done' : o.status === 'rolledback' ? 'rolledback' : 'cancelled' }
           break
         }
         // The backlog: one line per idea, across versions. Whether to do it and which version takes it are a person's calls.
@@ -385,7 +398,7 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
     modules: [...project.modules.values()].map((m) => ({ id: m.module, status: m.status, by: m.by, at: m.at, quote: m.quote ?? null })),
     versions: out,
     online: { running, lastReleased: rel ? { version: rel.id, at: rel.releasedAt } : null, deployedNotReleased },
-    deploys: project.deploys.map(({ scope, src, ...d }) => d), prods, reqs,
+    deploys: project.deploys.map(({ scope, src, ...d }) => d), prods, reqs, ops: [...project.ops.values()].map((o) => ({ ...o, days: dayDiff(o.at, o.closed?.at ?? now) })),
     signoffs: signoffs.map((s) => ({ id: s.e.id, at: s.e.at, version: s.version, stage: s.e.stage, by: s.e.signoff.by, mode: s.e.signoff.mode, quote: s.e.signoff.quote ?? s.e.signoff.summary ?? null, recordedBy: s.e.recorded_by, waitHours: s.waitHours })),
     projectConflicts: project.conflicts.map((c) => ({ id: c.e.id, type: c.e.type, at: c.e.at, why: c.why })),
   }

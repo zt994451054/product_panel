@@ -91,6 +91,9 @@ export function cockpitData(c) {
   const reqs = S.reqs.map((q) => ({ ...q, at: loc(q.at), decision: stamp(q.decision), plan: stamp(q.plan) }))
   const toReview = reqs.filter((q) => q.status === 'pending'), productPeople = S.members.filter((m) => m.active && m.domains?.includes('product')).map((m) => m.id)
   if (toReview.length) add(productPeople.length ? productPeople : everyone, '等你评审', null, `需求池有 ${toReview.length} 条想法等评审`, toReview.map((q) => q.title).join('；'), '帮我过一遍需求池里待评审的条目，一条一条给我看：是什么、谁提的、你的建议。做、不做还是推迟，我逐条定。')
+  const ops = S.ops.map((o) => ({ ...o, at: loc(o.at), test: stamp(o.test), exec: stamp(o.exec), rollback: stamp(o.rollback), closed: stamp(o.closed) }))
+  for (const o of ops.filter((o) => !o.closed && ['executed', 'rolledback'].includes(o.status)))
+    add([o.exec.by], '等你确认', null, `运维变更「${o.title}」${o.status === 'executed' ? '已在生产执行，等验证和确认' : '已回滚，等你定下一步'}`, `${o.id}，${(o.rollback ?? o.exec).at.slice(5, 10)}${o.rollback ? '回滚：' + o.rollback.reason : '执行'}`, o.status === 'executed' ? `运维变更 ${o.id}（${o.title}）已经在生产执行。把生产上每条业务链路的验证结果和证据给我看，我看完再确认关闭。` : `运维变更 ${o.id}（${o.title}）回滚了。告诉我原因、修正后重新执行要做什么，或者不做了的代价，我来定。`)
   for (const v of live) {
     if (v.waiting) add(v.waiting.to, '等你签收', v.id, `${v.id}「${v.current.name}」做完了，等你签收`, `已等 ${v.waiting.days} 天。${v.waiting.summary}`, `${v.id} 的${v.current.name}我来签收。先把本阶段的摘要和门控核对结果给我看，我看完再决定。`)
     for (const b of v.blocks) add([b.owner], '阻塞中', v.id, `${v.id} 被卡住 ${b.days} 天`, b.text, `${v.id} 现在被这件事卡住：${b.text}。帮我定位原因，先把结论和证据给我看，我确认后再改。`)
@@ -141,7 +144,7 @@ export function cockpitData(c) {
     product: S.project ?? { name: '未初始化', positioning: '' }, members: S.members,
     flows: FLOWS, stageName: STAGE_NAME, settings: { ...S.settings, history: S.settings.history.map((h) => ({ ...h, at: loc(h.at) })) },
     config: S.config.map((x) => ({ ...x, at: loc(x.at) })), modules: S.modules,
-    versions, online, deploys, prods, reqs, inbox, recent, metrics,
+    versions, online, deploys, prods, reqs, ops, inbox, recent, metrics,
     problems: c.all.problems, projectConflicts: S.projectConflicts, handbook: hb.entries, faq: hb.faq,
   }
 }

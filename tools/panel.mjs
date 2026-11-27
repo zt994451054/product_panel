@@ -8,7 +8,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { git, isoIn, profilePaths, profileTemplate, readAll, readDefs, readProfile, writeEvent } from './lib/store.mjs'
 import { renderCockpit } from './lib/cockpit.mjs'
-import { CASE_STATUS, CASE_TYPE, CHANGE_IMPACT, CHANGE_TARGETS, CHANGE_TYPE, CONFIG_STATUS, DEFECT_FOUND, DEFECT_NEXT, DEFECT_STATUS, FIXED_HUMAN, FLOWS, ITEM_STATUS, MODES, PROD_STATUS, REQ_STATUS, PROD_STRATEGY, STAGES, STAGE_NAME, dayIn, derive } from './lib/derive.mjs'
+import { CASE_STATUS, CASE_TYPE, CHANGE_IMPACT, CHANGE_TARGETS, CHANGE_TYPE, CONFIG_STATUS, DEFECT_FOUND, DEFECT_NEXT, DEFECT_STATUS, FIXED_HUMAN, FLOWS, ITEM_STATUS, MODES, OPS_STATUS, PROD_STATUS, REQ_STATUS, PROD_STRATEGY, STAGES, STAGE_NAME, dayIn, derive } from './lib/derive.mjs'
 
 class Fail extends Error {}
 const fail = (msg) => { throw new Fail(msg) }
@@ -56,7 +56,7 @@ function versionOf(c, f) {
  * compete for a number. Without a known operator the number is a short random code instead.
  */
 function nextId(c, prefix) {
-  const taken = new Set(c.all.events.map((e) => e.item ?? e.defect ?? e.dec ?? e.chg ?? e.tc ?? e.rv ?? e.prod ?? e.req).filter(Boolean))
+  const taken = new Set(c.all.events.map((e) => e.item ?? e.defect ?? e.dec ?? e.chg ?? e.tc ?? e.rv ?? e.prod ?? e.req ?? e.ops).filter(Boolean))
   if (c.me) {
     const mine = [...taken].filter((id) => id.startsWith(`${prefix}-${c.me}-`)).map((id) => Number(id.slice(prefix.length + c.me.length + 2))).filter(Number.isInteger)
     return `${prefix}-${c.me}-${String(Math.max(0, ...mine) + 1).padStart(3, '0')}`
@@ -69,6 +69,7 @@ function nextId(c, prefix) {
 }
 const prodOf = (c, f) => c.state.prods.find((x) => x.id === need(f, 'prod', '生产缺陷编号')) ?? fail(`没有生产缺陷 ${f.prod}。已登记：${c.state.prods.map((x) => x.id).join('、') || '（还没有）'}`)
 const reqOf = (c, f) => c.state.reqs.find((x) => x.id === need(f, 'req', '需求池编号')) ?? fail(`需求池里没有 ${f.req}。已登记：${c.state.reqs.map((x) => x.id).join('、') || '（还没有）'}`)
+const opsOf = (c, f) => { const o = c.state.ops.find((x) => x.id === need(f, 'ops', '运维变更编号')) ?? fail(`没有运维变更 ${f.ops}。已登记：${c.state.ops.map((x) => x.id).join('、') || '（还没有）'}`); if (o.closed) fail(`${o.id} 已经关闭（${OPS_STATUS[o.status]}）。还要再改就另登记一条`); return o }
 const itemOf = (v, f) => v.items.find((x) => x.id === need(f, 'item', '需求条目编号')) ?? fail(`${v.id} 没有需求条目 ${f.item}。已有：${v.items.map((x) => x.id).join('、') || '（还没有）'}`)
 const defectOf = (v, f) => v.defects.find((x) => x.id === need(f, 'defect', '缺陷编号')) ?? fail(`${v.id} 没有缺陷 ${f.defect}。已有：${v.defects.map((x) => x.id).join('、') || '（还没有）'}`)
 const changeOf = (v, f) => v.changes.find((x) => x.id === need(f, 'change', '变更编号')) ?? fail(`${v.id} 没有变更 ${f.change}。已有：${v.changes.map((x) => x.id).join('、') || '（还没有）'}`)
@@ -390,6 +391,42 @@ const commands = {
   'prod list'(c) {
     const ps = c.state.prods
     return ps.length ? ps.map((p) => `${p.id} | ${p.severity}${p.confirmed ? '' : '（AI 建议，待确认）'} | ${PROD_STATUS[p.status]} | 发现于 ${p.foundIn}，${dayIn(c.state.tz, p.at)} | ${p.decision ? `${PROD_STRATEGY[p.decision.strategy]}${p.fixVersions.length ? '，' + p.fixVersions.join('、') : p.decision.target ? '，目标 ' + p.decision.target : '，目标版本待定'}（${p.decision.by}：「${p.decision.quote}」）` : '处理方式待定'}${p.closed ? ` | ${p.closed.by}：「${p.closed.quote}」（${p.closed.reason}）` : ''} | ${p.title}`).join('\n') : '还没有登记生产缺陷。'
+  },
+  'ops open'(c, f) {
+    const id = nextId(c, 'OPS')
+    return commit(c, 'project', { type: 'ops_open', ops: id, title: need(f, 'title', '要改什么，一句话'), reason: need(f, 'reason', '为什么改'), ...pick(f, ['from', 'scope', 'note']) }, f)
+      + `\n编号：${id}。影响分析和回滚方式写在 engineering/docs/ops-changes.md 里用这个编号的一节，再在测试环境做一遍（ops test）。代码没变不等于没风险。`
+  },
+  'ops test'(c, f) {
+    const o = opsOf(c, f)
+    if (o.status === 'executed') fail(`${o.id} 已经在生产执行了，测试环境验证记不到它前面`)
+    if (f.skip) return commit(c, 'project', { type: 'ops_test', ops: o.id, skipped: true, reason: need(f, 'reason', '为什么没法在测试环境验证'), quote: need(f, 'quote', '使用者决定继续的原话') }, f, { byMember: true }) + `\n${o.id}：没在测试环境验证，${f.by} 决定继续。`
+    return commit(c, 'project', { type: 'ops_test', ops: o.id, evidence: need(f, 'evidence', '在测试环境做了什么、跑了哪些业务链路、证据在哪') }, f) + `\n${o.id}：测试环境已验证。生产执行要使用者批准，执行后用 ops execute 记。`
+  },
+  'ops execute'(c, f) {
+    const o = opsOf(c, f)
+    if (!o.test) fail(`${o.id} 还没在测试环境做过。先做一遍并用 ops test --evidence 记下；没有测试环境或与生产不等价，把风险告诉使用者，他决定继续的话用 ops test --skip 记下原话`)
+    if (o.status === 'executed') fail(`${o.id} 已经记过生产执行`)
+    const approved = { by: member(c, need(f, 'approved-by', '谁批准的'), '批准人'), quote: need(f, 'quote', '批准人的原话') }
+    return commit(c, 'project', { type: 'ops_execute', ops: o.id, approved, ...(f.irreversible ? { irreversible: true } : {}), ...pick(f, ['checked', 'note']) }, f)
+      + `\n${o.id}：生产已执行。` + (f.checked ? '' : '执行后的读回核对还没记：看过线上实际状态后在 ops-changes.md 写明。') + '接着对每条受影响的业务链路在生产上发一次真实请求并留证据，观察约定的时间；使用者确认后用 ops close 记。出问题用 ops rollback。'
+  },
+  'ops rollback'(c, f) {
+    const o = opsOf(c, f)
+    if (o.status !== 'executed') fail(`${o.id} 现在是「${OPS_STATUS[o.status]}」，没有在生产执行的变更可回滚`)
+    if (o.exec.irreversible) fail(`${o.id} 执行时记的是不可逆，不能记回滚。实际怎么处理的写在 ops-changes.md，已影响用户的按生产缺陷登记（prod open）`)
+    const approved = f['approved-by'] ? { approved: { by: member(c, f['approved-by'], '批准人'), quote: need(f, 'quote', '批准人的原话') } } : {}
+    return commit(c, 'project', { type: 'ops_rollback', ops: o.id, reason: need(f, 'reason', '为什么回滚'), ...approved, ...pick(f, ['note']) }, f) + `\n${o.id}：已回滚。${f['approved-by'] ? '' : '没有记批准人：只有达到事先约定的回滚条件才能不问就回滚。'}已影响用户的，同时登记生产缺陷（prod open）。修正后可以重新执行（ops execute），不再做了用 ops close 关闭。`
+  },
+  'ops close'(c, f) {
+    const o = opsOf(c, f)
+    if (o.status === 'executed' && !f.evidence) fail('关闭前要有生产业务验证的证据 --evidence（验证了哪些业务链路、结果、证据在哪）。只看健康检查不算')
+    if (!o.exec && !f.reason) fail(`${o.id} 还没在生产执行。不做了的话写明原因 --reason`)
+    return commit(c, 'project', { type: 'ops_close', ops: o.id, quote: need(f, 'quote', '使用者确认的原话'), ...pick(f, ['evidence', 'reason']) }, f, { byMember: true }) + `\n${o.id} 已关闭。` + (o.status === 'executed' ? '把 engineering/docs/ops-profile.md 对应章节改成新的现状。' : '')
+  },
+  'ops list'(c) {
+    const os = c.state.ops
+    return os.length ? os.map((o) => `${o.id} | ${OPS_STATUS[o.status]} | ${dayIn(c.state.tz, o.at)}${o.from ? ' ' + o.from + ' 提出' : ''} | ${o.title}${o.exec ? ` | 批准执行 ${o.exec.by}：「${o.exec.quote}」` : ''}${o.rollback ? ` | 回滚：${o.rollback.reason}` : ''}${o.closed ? ` | ${o.closed.by}：「${o.closed.quote}」` : ''}`).join('\n') : '还没有登记运维变更。'
   },
   'req add'(c, f) {
     const id = nextId(c, 'REQ')
@@ -718,6 +755,8 @@ function statusText(c, only) {
   if (openProds.length) lines.push(`生产缺陷：未修复 ${openProds.length} 条（${openProds.map((p) => `${p.id} ${p.severity}${p.confirmed ? '' : '?'} ${p.title}：${PROD_STATUS[p.status]}${p.fixVersions.length ? ' ' + p.fixVersions.join('、') : ''}`).join('；')}）${openProds.some((p) => !p.decision) ? '。还没定怎么处理的，严重程度和处理方式要使用者定（prod decide）' : ''}`)
   const toReview = s.reqs.filter((q) => q.status === 'pending'), unplanned = s.reqs.filter((q) => q.status === 'confirmed')
   if (toReview.length || unplanned.length) lines.push(`需求池：${[toReview.length ? `待评审 ${toReview.length} 条（${toReview.slice(0, 5).map((q) => `${q.id} ${q.title}`).join('；')}${toReview.length > 5 ? ' 等' : ''}）` : '', unplanned.length ? `已确认还没排版本 ${unplanned.length} 条` : ''].filter(Boolean).join('，')}。细节看 req list`)
+  const openOps = s.ops.filter((o) => !o.closed)
+  if (openOps.length) lines.push(`运维变更：没关闭的 ${openOps.length} 条（${openOps.map((o) => `${o.id} ${o.title}：${OPS_STATUS[o.status]}`).join('；')}）`)
   const on = s.modules.filter((m) => m.status === 'on').map((m) => ({ i18n: '多语言', planning: '产品规划', smoke: '冒烟测试' }[m.id]))
   if (on.length) lines.push(`已启用的可选模块：${on.join('、')}`)
   if (s.projectConflicts.length) lines.push(`⚠ 项目级记录有 ${s.projectConflicts.length} 条矛盾：`, ...s.projectConflicts.map((x) => `  - ${x.why}`))
@@ -834,6 +873,12 @@ const HELP = `用法：node tools/panel.mjs <命令> [--参数 值 ...]
       （严重程度和处理方式由使用者定，--by 是他本人；可以再记一次来改。修它的版本发布后自动变成已修复）
   prod close --prod --reason --quote --by                      （不修了：不是缺陷、重复、接受现状；--by 是决定的成员）
   prod list
+  ops open --title --reason [--from 谁提出的 --scope 影响范围] --by   （运维变更：改的是运行方式，不是功能；分配编号）
+  ops test --ops --evidence --by                               （在测试环境做了一遍；没法做时：--skip --reason --quote，--by 是决定继续的成员）
+  ops execute --ops --approved-by --quote [--checked 读回核对 --irreversible] --by   （生产已执行；要先有 ops test）
+  ops rollback --ops --reason [--approved-by --quote] --by
+  ops close --ops --quote [--evidence 生产业务验证的证据 | --reason 不做了的原因] --by   （--by 是确认的成员；执行过的要 --evidence）
+  ops list
   req add --title [--desc 两三句背景 --from 谁提出的 --note] --by   （需求池：记一条想法，分配编号；做不做由使用者定）
   req decide --req --to confirmed|deferred|rejected [--priority P0|P1|P2|P3 --reason] --quote --by   （评审结论和优先级；--by 是决定的成员；推迟、拒绝要 --reason；可以再记，以后一条为准）
   req plan --req --version --quote --by                        （纳入哪个版本，--by 是决定的成员；版本可以还没建；那个版本发布后自动变成已上线）

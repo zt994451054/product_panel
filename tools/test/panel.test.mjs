@@ -908,3 +908,49 @@ test('backlog: numbers come from the command, review and version are a person\'s
   assert.equal(req(a).status, 'released')
   r.no(/已经随 v1.0.0 上线/, 'req', 'decide', '--req', a, '--to', 'deferred', '--reason', 'x', '--quote', '导出撤掉', '--by', 'xiaolin', '--at', '2026-10-20T10:00')
 })
+
+test('ops changes: tried in a test environment first, production needs an approval, closing needs evidence and a person', () => {
+  const r = ready()
+  r.ok('whoami', '--set', 'azhe')
+  const at = (d, h = '10') => ['--at', `2026-10-${d}T${h}:00`]
+  r.no(/为什么改/, 'ops', 'open', '--title', 'pm2 改 docker', '--by', 'ai', ...at('01'))
+  const id = r.ok('ops', 'open', '--title', 'pm2 改 docker', '--reason', '统一部署方式', '--from', '运维', '--by', 'ai', ...at('01')).match(/编号：(\S+?)。/)[1]
+  assert.equal(id, 'OPS-azhe-001')
+  assert.match(r.ok('status'), /运维变更：没关闭的 1 条（OPS-azhe-001 pm2 改 docker：分析中）/)
+  const st = () => r.state().ops[0].status
+
+  // Production comes after a run in a test environment, or after a person decided to go on without one.
+  r.no(/还没在测试环境做过/, 'ops', 'execute', '--ops', id, '--approved-by', 'xiaolin', '--quote', '切吧', '--by', 'azhe', ...at('02'))
+  r.no(/不是在册成员/, 'ops', 'test', '--ops', id, '--skip', '--reason', '没有测试环境', '--quote', '直接上', '--by', 'ai', ...at('02'))
+  r.ok('ops', 'test', '--ops', id, '--evidence', '测试环境用 docker 部署，预约、取消两条链路通过，记录在 ops-changes.md', '--by', 'ai', ...at('02'))
+  assert.equal(st(), 'tested')
+  r.no(/谁批准的/, 'ops', 'execute', '--ops', id, '--by', 'azhe', ...at('03'))
+  r.no(/不是在册成员/, 'ops', 'execute', '--ops', id, '--approved-by', 'ai', '--quote', '切吧', '--by', 'azhe', ...at('03'))
+  assert.match(r.ok('ops', 'execute', '--ops', id, '--approved-by', 'xiaolin', '--quote', '今晚切', '--by', 'azhe', ...at('03')), /读回核对还没记/)
+  assert.match(inbox(r), /等你确认：运维变更「pm2 改 docker」已在生产执行，等验证和确认（xiaolin）/)
+
+  // Rolled back, fixed, executed again; closing an executed change needs evidence and a member's own words.
+  r.ok('ops', 'rollback', '--ops', id, '--reason', '上传目录没挂载', '--approved-by', 'xiaolin', '--quote', '先切回去', '--by', 'azhe', ...at('03', '12'))
+  assert.equal(st(), 'rolledback')
+  r.no(/没有在生产执行的变更可回滚/, 'ops', 'rollback', '--ops', id, '--reason', 'x', '--by', 'azhe', ...at('03', '13'))
+  r.ok('ops', 'execute', '--ops', id, '--approved-by', 'xiaolin', '--quote', '挂载补上了，再切', '--checked', '容器在跑，环境变量已核对', '--by', 'azhe', ...at('04'))
+  r.no(/生产业务验证的证据/, 'ops', 'close', '--ops', id, '--quote', '没问题', '--by', 'xiaolin', ...at('05'))
+  r.no(/不是在册成员/, 'ops', 'close', '--ops', id, '--evidence', '三条链路通过', '--quote', '没问题', '--by', 'ai', ...at('05'))
+  r.ok('ops', 'close', '--ops', id, '--evidence', '生产上预约、取消、建时段三条链路通过，观察 30 分钟', '--quote', '没问题，关了吧', '--by', 'xiaolin', ...at('05'))
+  assert.equal(st(), 'done')
+  r.no(/已经关闭/, 'ops', 'execute', '--ops', id, '--approved-by', 'xiaolin', '--quote', '再来', '--by', 'azhe', ...at('06'))
+  assert.doesNotMatch(r.ok('status'), /运维变更：/)
+  assert.doesNotMatch(inbox(r), /运维变更/)
+
+  // No test environment: a person takes the risk in their own words. An irreversible change cannot be recorded as rolled back.
+  const b = r.ok('ops', 'open', '--title', '数据库大版本升级', '--reason', '旧版本停止维护', '--by', 'ai', ...at('07')).match(/编号：(\S+?)。/)[1]
+  r.ok('ops', 'test', '--ops', b, '--skip', '--reason', '测试环境没有同规格的库', '--quote', '风险我知道，继续', '--by', 'xiaolin', ...at('07', '11'))
+  r.ok('ops', 'execute', '--ops', b, '--approved-by', 'xiaolin', '--quote', '升吧', '--irreversible', '--by', 'azhe', ...at('08'))
+  r.no(/不可逆/, 'ops', 'rollback', '--ops', b, '--reason', '慢查询', '--by', 'azhe', ...at('09'))
+  // Dropped before production: a reason and a person.
+  const c = r.ok('ops', 'open', '--title', '换 CDN', '--reason', '降成本', '--by', 'ai', ...at('10')).match(/编号：(\S+?)。/)[1]
+  r.no(/原因/, 'ops', 'close', '--ops', c, '--quote', '不换了', '--by', 'xiaolin', ...at('11'))
+  r.ok('ops', 'close', '--ops', c, '--reason', '报价没谈下来', '--quote', '不换了', '--by', 'xiaolin', ...at('11'))
+  assert.deepEqual(r.state().ops.map((o) => o.status), ['done', 'executed', 'cancelled'])
+  assert.match(r.ok('ops', 'list'), /OPS-azhe-002 \| 生产已执行/)
+})
