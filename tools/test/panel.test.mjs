@@ -138,6 +138,10 @@ test('hotfix flow starts at tech and has five stages', () => {
   r.no(/不是在册成员/, ...PD, '--severity', 'P1', '--strategy', 'hotfix', '--quote', '马上修', '--by', 'ai')
   r.no(/只用于 P0、P1/, ...PD, '--severity', 'P2', '--strategy', 'hotfix', '--quote', '马上修', '--by', 'xiaolin')
   r.no(/要写明目标版本/, ...PD, '--severity', 'P2', '--strategy', 'product', '--quote', '下个版本带上', '--by', 'xiaolin')
+  // A strategy without a severity leaves the severity a suggestion; an immediate hotfix needs the person to have said it.
+  r.no(/他还没说严重程度/, ...PD, '--strategy', 'hotfix', '--quote', '马上修', '--by', 'xiaolin')
+  r.ok(...PD, '--strategy', 'maintenance', '--quote', '先放维护版本', '--by', 'xiaolin', '--at', '2026-09-20T09:30')
+  assert.equal(r.state().prods[0].confirmed, false); assert.match(r.ok('prod', 'list'), /P1（AI 建议，待确认） \| 待修复/)
   r.ok(...PD, '--severity', 'P2', '--strategy', 'maintenance', '--quote', '不急，攒一攒再修', '--by', 'xiaolin', '--at', '2026-09-20T10:00')
   assert.equal(r.state().prods[0].status, 'planned')
   r.no(/定的处理方式是「纳入维护版本」，不是立即热修复/, ...H)
@@ -876,6 +880,10 @@ test('backlog: numbers come from the command, review and version are a person\'s
   r.no(/还没有纳入任何版本/, 'item', 'add', '--version', 'v1.0.0', '--name', '短信提醒', '--priority', 'P1', '--req', b, '--by', 'ai', '--at', '2026-10-01T09:30')
   const feat1 = r.ok('item', 'add', '--version', 'v1.0.0', '--name', '导出 Excel', '--priority', 'P0', '--req', a, '--by', 'ai', '--at', '2026-10-01T09:30').match(/编号：(\S+?)（/)[1]
   assert.deepEqual(req(a).items, [feat1])
+  // A name that repeats its module in front is stored once.
+  const feat2 = r.ok('item', 'add', '--version', 'v1.0.0', '--module', '导出', '--name', '导出：按月筛选', '--priority', 'P1', '--by', 'ai', '--at', '2026-10-01T09:34').match(/编号：(\S+?)（/)[1]
+  assert.equal(r.state().versions[0].items.find((x) => x.id === feat2).name, '按月筛选')
+  r.ok('item', 'confirm', '--version', 'v1.0.0', '--item', feat2, '--quote', '按月筛选也要', '--by', 'xiaolin', '--at', '2026-10-01T09:36')
   r.ok('item', 'confirm', '--version', 'v1.0.0', '--item', feat1, '--quote', '确认', '--by', 'xiaolin', '--at', '2026-10-01T09:40')
 
   // Changing one's mind: deferring takes it out of the version, confirming again and planning puts it back.
@@ -893,6 +901,11 @@ test('backlog: numbers come from the command, review and version are a person\'s
   r.ok('version', 'abandon', '--version', 'v1.1.0', '--reason', '方向调整', '--quote', '1.1 不做了', '--by', 'xiaolin', '--at', '2026-10-02T12:00')
   assert.equal(req(b).status, 'confirmed'); assert.equal(req(b).version, null)
   r.no(/已经放弃/, 'req', 'plan', '--req', b, '--version', 'v1.1.0', '--quote', '短信还是放 1.1 吧', '--by', 'xiaolin', '--at', '2026-10-02T13:00')
+
+  // A version that is deployed but not signed off as delivered: calling its defect a production defect takes a person's word.
+  r.ok('deploy', '--env', 'production', '--action', 'deploy', '--versions', 'v1.0.0', '--build', 'b0', '--checked', '页脚 b0', '--approved-by', 'xiaolin', '--quote', '先上', '--by', 'azhe', '--at', '2026-10-02T14:00')
+  r.no(/还没有交付签收.*--confirmed-by/, 'prod', 'open', '--title', '页面打不开', '--severity', 'P1', '--found-version', 'v1.0.0', '--by', 'ai', '--at', '2026-10-02T15:00')
+  r.ok('prod', 'open', '--title', '页面打不开', '--severity', 'P1', '--found-version', 'v1.0.0', '--confirmed-by', 'xiaolin', '--quote', '用户已经在用了，按线上问题处理', '--by', 'ai', '--at', '2026-10-02T15:00')
 
   // After the requirements stage, putting something into the version is a scope change, and the command says so.
   const d = add('候补排队')
@@ -953,4 +966,27 @@ test('ops changes: tried in a test environment first, production needs an approv
   r.ok('ops', 'close', '--ops', c, '--reason', '报价没谈下来', '--quote', '不换了', '--by', 'xiaolin', ...at('11'))
   assert.deepEqual(r.state().ops.map((o) => o.status), ['done', 'executed', 'cancelled'])
   assert.match(r.ok('ops', 'list'), /OPS-azhe-002 \| 生产已执行/)
+})
+
+test('a defect caught by a production acceptance case can be verified after the version was sent back', () => {
+  const r = ready(), V = ['--version', 'v1.0.0']
+  r.ok('whoami', '--set', 'xiaolin')
+  newVersion(r, 'v1.0.0', '2026-09-30T10:00')
+  for (const [st, day] of [['requirements', 1], ['design', 2], ['tech', 3], ['test_design', 4], ['dev', 5], ['test', 6]]) pass(r, 'v1.0.0', st, day)
+  r.ok('stage', 'enter', ...V, '--stage', 'release', '--by', 'ai', '--at', '2026-10-07T09:00')
+  r.ok('deploy', '--env', 'production', '--action', 'deploy', '--versions', 'v1.0.0', '--build', 'b1', '--checked', '页脚显示 b1', '--approved-by', 'xiaolin', '--quote', '上', '--by', 'azhe', '--at', '2026-10-07T10:00')
+  const tc = r.state().versions[0].cases[0].id
+  const ac = r.ok('case', 'add', ...V, '--type', 'acceptance', '--title', '线上完成预约', '--priority', 'P0', '--source', tc, '--by', 'ai', '--at', '2026-10-07T11:00').match(/编号：(\S+?)（/)[1]
+  r.ok('case', 'result', ...V, '--case', ac, '--result', 'fail', '--actual', '提交预约返回 500', '--by', 'ai', '--at', '2026-10-07T12:00')
+  const bug = r.ok('defect', 'open', ...V, '--title', '线上提交预约 500', '--severity', 'P0', '--found-in', 'acceptance', '--case', ac, '--by', 'ai', '--at', '2026-10-07T12:10').match(/编号：(\S+?)[（。]/)[1]
+  r.ok('stage', 'rollback', ...V, '--from', 'release', '--to', 'dev', '--reason', '线上 500', '--ref', bug, '--quote', '退回去修', '--by', 'xiaolin', '--at', '2026-10-07T13:00')
+  r.ok('defect', 'status', ...V, '--defect', bug, '--to', 'fixing', '--by', 'ai', '--at', '2026-10-08T10:00')
+  r.ok('defect', 'status', ...V, '--defect', bug, '--to', 'fixed', '--by', 'ai', '--at', '2026-10-08T11:00')
+  // The acceptance case cannot run outside the release stage, so the fix is verified in the test environment, in words.
+  r.no(/发布/, 'case', 'result', ...V, '--case', ac, '--result', 'pass', '--actual', 'x', '--by', 'ai', '--at', '2026-10-08T12:00')
+  r.no(/在测试环境是怎么验证修复的/, 'defect', 'status', ...V, '--defect', bug, '--to', 'verifying', '--by', 'ai', '--at', '2026-10-08T12:00')
+  assert.match(r.ok('defect', 'status', ...V, '--defect', bug, '--to', 'verifying', '--note', '测试环境重跑预约回归用例，返回 200', '--by', 'ai', '--at', '2026-10-08T12:00'), /重新部署到生产后要重新执行/)
+  r.ok('defect', 'close', ...V, '--defect', bug, '--verifier', 'zhouzhou', '--quote', '修复我验过了', '--by', 'ai', '--at', '2026-10-08T13:00')
+  // The release gate still asks for the acceptance case on the redeployed version.
+  assert.equal(r.state().versions[0].cases.find((x) => x.id === ac).status, 'regress')
 })

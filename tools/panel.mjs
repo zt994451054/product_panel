@@ -371,17 +371,21 @@ const commands = {
     const online = v ? v.status === 'released' || v.deployedToProduction : c.state.deploys.some((d) => d.env === 'production' && d.versions.includes(found))
     if (!online) fail(v ? `${found} 还没有上过生产（没有生产部署记录）。测试环境发现的缺陷用 defect open 记到这个版本里` : `没有 ${found} 上过生产的记录。接入前就在线上的版本先用 deploy --action baseline 记录；版本号写错了就改正`)
     if (v && v.status !== 'released' && v.current?.stage === 'release') fail(`${found} 还在「发布」阶段、没有交付签收。这时在生产上发现的缺陷记到本版本：defect open --found-in prod_verify 或 acceptance`)
+    // Deployed and in use but never signed off as delivered: treating it as released is the person's call, not an inference.
+    const asReleased = v && v.status !== 'released' ? { as_released: { by: member(c, need(f, 'confirmed-by', `${found} 还没有交付签收、没标「已发布」。按生产缺陷处理要使用者确认真实用户已经在用（谁确认的 --confirmed-by，原话 --quote）；还在验收中的缺陷记到本版本（defect open）`), '确认人'), quote: need(f, 'quote', '确认人的原话') } } : {}
     const id = nextId(c, 'PROD')
-    return commit(c, 'project', { type: 'prod_open', prod: id, title: need(f, 'title', '一句话描述现象'), severity: oneOf(f.severity, ['P0', 'P1', 'P2', 'P3'], '严重程度 --severity'), found_version: found, ...pick(f, ['how', 'note']) }, f)
+    return commit(c, 'project', { type: 'prod_open', prod: id, title: need(f, 'title', '一句话描述现象'), severity: oneOf(f.severity, ['P0', 'P1', 'P2', 'P3'], '严重程度 --severity'), found_version: found, ...asReleased, ...pick(f, ['how', 'note']) }, f)
       + `\n编号：${id}。严重程度 ${f.severity} 现在只是建议，怎么处理也还没定：把影响和三种处理方式（立即热修复 / 纳入维护版本 / 纳入产品版本）告诉使用者，他定了以后用 prod decide 记原话。现象、复现步骤、止血情况写在 foundation/product/production-bugs.md 里用这个编号的一节。`
   },
   'prod decide'(c, f) {
-    const p = prodOf(c, f), severity = oneOf(f.severity, ['P0', 'P1', 'P2', 'P3'], '使用者确认的严重程度 --severity'), strategy = oneOf(f.strategy, Object.keys(PROD_STRATEGY), '处理方式 --strategy')
+    const p = prodOf(c, f), severity = f.severity ? oneOf(f.severity, ['P0', 'P1', 'P2', 'P3'], '使用者确认的严重程度 --severity') : null, strategy = oneOf(f.strategy, Object.keys(PROD_STRATEGY), '处理方式 --strategy')
+    // The severity is recorded only when the person said it; a strategy alone leaves the AI's suggestion a suggestion.
+    if (strategy === 'hotfix' && !severity) fail(`立即热修复只用于使用者定为 P0、P1 的生产缺陷，他还没说严重程度。把你建议的 ${p.severity} 和理由告诉他，他说了以后带 --severity 记`)
     if (strategy === 'hotfix' && !['P0', 'P1'].includes(severity)) fail('立即热修复只用于 P0、P1 的生产缺陷。P2、P3 纳入维护版本或产品版本；使用者认为确实要马上修的，先请他把严重程度定为 P0 或 P1')
     if (f.target && !/^v\d+\.\d+\.\d+$/.test(f.target)) fail('目标版本格式应为 v1.2.3')
     if (strategy === 'product' && !f.target) fail('纳入产品版本要写明目标版本 --target（如 v1.1.0）；还没定放哪个版本的，用 maintenance')
-    return commit(c, 'project', { type: 'prod_decide', prod: p.id, severity, strategy, ...(f.target ? { target: f.target } : {}), quote: need(f, 'quote', '使用者的原话'), ...pick(f, ['note']) }, f, { byMember: true })
-      + `\n${p.id}：${severity}，${PROD_STRATEGY[strategy]}${f.target ? '，目标版本 ' + f.target : ''}。` + (strategy === 'hotfix' ? `下一步按热修复流程建版本：version new --flow hotfix --fixes ${p.id}` : '修它的版本发布后，这条会自动变成「已修复」。') + '不管哪种处理方式，都要逐个核对未发布的版本有没有同样的缺陷。'
+    return commit(c, 'project', { type: 'prod_decide', prod: p.id, ...(severity ? { severity } : {}), strategy, ...(f.target ? { target: f.target } : {}), quote: need(f, 'quote', '使用者的原话'), ...pick(f, ['note']) }, f, { byMember: true })
+      + `\n${p.id}：${severity ?? `严重程度使用者还没说（${p.severity} 仍是你的建议）`}，${PROD_STRATEGY[strategy]}${f.target ? '，目标版本 ' + f.target : ''}。` + (strategy === 'hotfix' ? `下一步按热修复流程建版本：version new --flow hotfix --fixes ${p.id}` : '修它的版本发布后，这条会自动变成「已修复」。') + '不管哪种处理方式，都要逐个核对未发布的版本有没有同样的缺陷。'
   },
   'prod close'(c, f) {
     const p = prodOf(c, f)
@@ -461,6 +465,8 @@ const commands = {
     const v = versionOf(c, f)
     if (f.req) { const q = reqOf(c, f); if (q.version !== v.id) fail(`${q.id}（${q.title}）${q.version ? '纳入的是 ' + q.version : '还没有纳入任何版本'}，不是 ${v.id}。放进哪个版本由使用者定，用 req plan 记下他的原话后再登记`) }
     const id = nextId(c, 'FEAT')
+    // Lists show "module：name"; a name that repeats the module in front would read twice.
+    if (f.module && typeof f.name === 'string') for (const sep of ['：', ':', ' - ', '-', ' ']) if (f.name.startsWith(f.module + sep) && f.name.length > f.module.length + sep.length) { f.name = f.name.slice(f.module.length + sep.length).trim(); break }
     return commit(c, v.id, { type: 'item_add', item: id, module: f.module ?? null, name: need(f, 'name', '功能描述，一句话'), priority: oneOf(f.priority, ['P0', 'P1', 'P2'], '优先级 --priority'), ...(f.source ? { source: f.source } : {}), ...(f.req ? { req: f.req } : {}) }, f) + `\n编号：${id}（草稿）。在 requirements.md 的功能清单里用这个编号。优先级 ${f.priority} 和内容一样还没确认：请使用者确认这条时把优先级一起列给他。`
   },
   'item confirm'(c, f) {
@@ -534,8 +540,13 @@ const commands = {
     if (to === 'open') need(f, 'note', '退回或重新打开的原因')
     // "Verified" means the case that caught it was run again and passed, not that the fix was read and looks right.
     const tc = to === 'verifying' && v.cases.find((x) => x.id === d.case)
-    if (tc && tc.status !== 'pass') fail(`缺陷 ${d.id} 关联的用例 ${tc.id}（${tc.title}）现在是「${CASE_STATUS[tc.status]}」。重新执行并用 case result 记下通过后，才能改为待验收`)
-    return commit(c, v.id, { type: 'defect_status', defect: d.id, status: to, ...(f.assignee ? { assignee: member(c, f.assignee, '修复人') } : {}), ...(f.build ? { build: f.build } : {}), ...(f.note ? { note: f.note } : {}) }, f)
+    // A defect caught by a production acceptance case is fixed after the version was sent back: that case cannot run again
+    // until the version is redeployed, and the release gate will ask for it then. Here the fix is verified in the test environment.
+    const acLater = tc && tc.type === 'acceptance' && v.current?.stage !== 'release'
+    if (acLater) need(f, 'note', `缺陷关联的 ${tc.id} 是生产验收用例，要等重新部署到生产后才能再执行。先写明在测试环境是怎么验证修复的（跑了哪些回归用例、结果）`)
+    if (tc && !acLater && tc.status !== 'pass') fail(`缺陷 ${d.id} 关联的用例 ${tc.id}（${tc.title}）现在是「${CASE_STATUS[tc.status]}」。重新执行并用 case result 记下通过后，才能改为待验收`)
+    const tail = acLater ? `\n${tc.id} 是生产验收用例：重新部署到生产后要重新执行，并由人重新验收，发布门控会核对。` : ''
+    return commit(c, v.id, { type: 'defect_status', defect: d.id, status: to, ...(f.assignee ? { assignee: member(c, f.assignee, '修复人') } : {}), ...(f.build ? { build: f.build } : {}), ...(f.note ? { note: f.note } : {}) }, f) + tail
   },
   'defect close'(c, f) {
     const v = versionOf(c, f), d = defectOf(v, f)
@@ -839,7 +850,7 @@ const HELP = `用法：node tools/panel.mjs <命令> [--参数 值 ...]
   stage rollback --from --to --reason --quote [--ref] --by      （不用 --stage）
 
 需求条目、用例、缺陷、决定、变更、评审（都要 --version；编号由命令分配：成员标识 + 他自己的流水号，如 BUG-lin-003）
-  item add --name --priority P0|P1|P2 [--module --source --req 来自需求池的哪一条] --by
+  item add --name --priority P0|P1|P2 [--module 模块名，显示时自动拼在功能描述前面 --source --req 来自需求池的哪一条] --by
   item confirm --item --quote [--priority] --by                （--by 是确认的成员；确认包含优先级，他改了优先级就带 --priority）
   item change --item --ref 变更编号 [--note] --by                 （变更编号要先用 change open 登记）
   item drop --item --reason --quote --by                       （移出本版本，--by 是决定的成员）
@@ -867,9 +878,9 @@ const HELP = `用法：node tools/panel.mjs <命令> [--参数 值 ...]
   defect close --defect --verifier --quote --by                （人验收通过）
   defect waive --defect --scope --quote [--until --decision] --by   （--by 是豁免的成员）
   defect list
-  prod open --title --severity P0|P1|P2|P3 --found-version 线上版本 [--how 怎么发现的 --note] --by
+  prod open --title --severity P0|P1|P2|P3 --found-version 线上版本 [--how 怎么发现的 --note] --by   （版本还没标已发布时要 --confirmed-by --quote：使用者确认真实用户已在用）
       （已发布版本在生产上的缺陷，项目级，编号 PROD-…；严重程度这时只是建议）
-  prod decide --prod --severity --strategy hotfix|maintenance|product [--target 版本] --quote --by
+  prod decide --prod [--severity 使用者说了才填] --strategy hotfix|maintenance|product [--target 版本] --quote --by
       （严重程度和处理方式由使用者定，--by 是他本人；可以再记一次来改。修它的版本发布后自动变成已修复）
   prod close --prod --reason --quote --by                      （不修了：不是缺陷、重复、接受现状；--by 是决定的成员）
   prod list

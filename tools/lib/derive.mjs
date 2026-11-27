@@ -88,7 +88,7 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
           if (!p) bad(`生产缺陷 ${e.prod} 没有登记`)
           else if (p.closed) bad(`生产缺陷 ${e.prod} 已经关闭，这条没有生效`)
           else if (e.type === 'prod_close') p.closed = { by: e.by, quote: e.quote, reason: e.reason, at: e.at }
-          else { p.severity = e.severity; p.confirmed = true; p.decision = { strategy: e.strategy, target: e.target ?? null, by: e.by, quote: e.quote, at: e.at } }
+          else { if (e.severity) { p.severity = e.severity; p.confirmed = true } p.decision = { strategy: e.strategy, target: e.target ?? null, by: e.by, quote: e.quote, at: e.at } }
           break
         }
         // Changes to how the product runs (not what it does): tried in a test environment, approved, executed, verified, confirmed.
