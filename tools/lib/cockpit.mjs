@@ -56,7 +56,7 @@ export function cockpitData(c) {
     blocks: v.blocks.map((b) => ({ ...b, at: loc(b.at) })),
     decisions: v.decisions.map((d) => ({ ...d, at: loc(d.at) })), changes: v.changes.map((x) => ({ ...x, at: loc(x.at), closed: x.closed && { ...x.closed, at: loc(x.closed.at) } })),
     reviews: v.reviews.map((x) => ({ ...x, at: loc(x.at) })),
-    items: v.items.map((x) => ({ ...x, at: loc(x.at) })), cases: v.cases.map((x) => ({ ...x, at: loc(x.at), runs: x.runs.map((r) => ({ ...r, at: loc(r.at) })) })), defects: v.defects.map((d) => ({ ...d, at: loc(d.at), closedAt: loc(d.closedAt) })),
+    items: v.items.map((x) => ({ ...x, at: loc(x.at) })), cases: v.cases.map((x) => ({ ...x, at: loc(x.at), runs: x.runs.map((r) => ({ ...r, at: loc(r.at) })), waiver: x.waiver && { ...x.waiver, at: loc(x.waiver.at) } })), defects: v.defects.map((d) => ({ ...d, at: loc(d.at), closedAt: loc(d.closedAt), waiver: d.waiver && { ...d.waiver, at: loc(d.waiver.at) } })),
     hold: v.hold && { ...v.hold, since: loc(v.hold.since) }, holds: v.holds.map((h) => ({ from: loc(h.from), to: loc(h.to) })),
     progress: v.progress && { text: v.progress.text, at: loc(v.progress.at) },
     rollbacks: v.rollbacks.map((r) => ({ ...r, at: loc(r.at) })), downstream: v.downstream,
@@ -92,6 +92,15 @@ export function cockpitData(c) {
     if (toVerify.length) add([v.owners.testing], '等你验收', v.id, `${v.id} 有 ${toVerify.length} 个缺陷修好了，等你验收`, toVerify.map((d) => `${d.id} ${d.title}`).join('；'), `${v.id} 有 ${toVerify.length} 个缺陷等我验收：${toVerify.map((d) => d.id).join('、')}。逐个告诉我怎么验，我验完告诉你结果。`)
     const drafts = v.current?.stage === 'requirements' ? v.items.filter((x) => x.status === 'draft' && x.priority === 'P0') : []
     if (drafts.length) add([v.owners.product], '等你确认', v.id, `${v.id} 有 ${drafts.length} 条核心需求还是草稿`, drafts.map((x) => x.name).join('；'), `${v.id} 还有 ${drafts.length} 条核心需求没确认。逐条给我看内容和你拿不准的地方，我一条一条确认。`)
+    for (const x of v.changes.filter((x) => !x.closed)) {
+      const open = x.targets.filter((t) => t.done?.pending)
+      if (open.length) add([v.owners.product], '等你确认', v.id, `${v.id} 的变更「${x.summary}」里有内容等你确认`, open.map((t) => t.done.pending).join('；'), `${v.id} 的变更 ${x.id}（${x.summary}）里还有待我确认的内容。逐条列给我，附上你的建议，我来定。`)
+      else if (x.targets.every((t) => t.done)) add([v.owners.product], '等你确认', v.id, `${v.id} 的变更「${x.summary}」文档都改完了，等你确认完结`, `${x.id}，${x.at.slice(5, 10)} 登记`, `${v.id} 的变更 ${x.id}（${x.summary}）文档都改完了。把每份文档改了哪里给我看，我看完再说是否完结。`)
+    }
+    const findings = v.reviews.flatMap((r) => r.findings.filter((x) => !x.resolved).map((x) => ({ ...x, rv: r.id })))
+    if (findings.length) add([v.owners.product], '评审意见', v.id, `${v.id} 有 ${findings.length} 条评审意见还没处理`, findings.map((x) => x.text).join('；'), `${v.id} 还有 ${findings.length} 条评审意见没处理。逐条告诉我你打算怎么改；你认为不该改的，说明理由，由我来定。`)
+    const toAccept = v.cases.filter((x) => x.type === 'acceptance' && x.status === 'pass')
+    if (toAccept.length) add([v.owners.product], '等你验收', v.id, `${v.id} 有 ${toAccept.length} 条生产验收用例执行通过，等人验收`, toAccept.map((x) => `${x.id} ${x.title}`).join('；'), `${v.id} 有 ${toAccept.length} 条生产验收用例等我验收。逐条告诉我在线上怎么验，我验完一条说一条。`)
     if (v.status === 'planned') add([v.owners.product], '还没开始', v.id, `${v.id} 已立项，还没进入任何阶段`, v.goal, `${v.id} 开始做吧，从第一个阶段开始。`)
   }
   for (const x of S.config.filter((x) => x.status === 'draft')) add([x.owner ?? x.by], '等你确认', null, `配置项「${x.name}」的草稿待审`, `${x.note ?? ''}${x.due ? `（期限 ${x.due}）` : ''}`, `「${x.name}」的草稿我来审。把摘要和你拿不准的地方列给我。`)
@@ -100,7 +109,7 @@ export function cockpitData(c) {
   const recent = [
     ...S.signoffs.map((s) => ({ at: loc(s.at), kind: '签收', who: s.by, version: s.version, what: `${s.version}「${STAGE_NAME[s.stage]}」`, quote: s.quote, mode: s.mode, recordedBy: s.recordedBy })),
     ...S.settings.history.map((h) => ({ at: loc(h.at), kind: '改设置', who: h.by, version: null, what: h.key.startsWith('gate.') ? `「${STAGE_NAME[h.key.slice(5)]}」的签收方式：${h.from} → ${h.value}` : `${h.key}：${h.from} → ${h.value}`, quote: h.quote, mode: null, recordedBy: null })),
-    ...deploys.filter((d) => d.env === 'production').map((d) => ({ at: d.at, kind: d.action === 'rollback' ? '批准回滚' : '批准上线', who: d.approvedBy, version: d.versions[0], what: `${d.versions.join('、')} ${d.action === 'rollback' ? '回滚到 ' + (d.target?.version ?? '') : '部署到生产'}`, quote: d.quote, mode: null, recordedBy: d.recordedBy })),
+    ...deploys.filter((d) => d.env === 'production' && d.approvedBy).map((d) => ({ at: d.at, kind: d.action === 'rollback' ? '批准回滚' : '批准上线', who: d.approvedBy, version: d.versions[0], what: `${d.versions.join('、')} ${d.action === 'rollback' ? '回滚到 ' + (d.target?.version ?? '') : '部署到生产'}`, quote: d.quote, mode: null, recordedBy: d.recordedBy })),
   ].sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, 8)
 
   /* ---- process metrics ---- */
@@ -119,7 +128,7 @@ export function cockpitData(c) {
 
   const hb = handbook(c.root)
   return {
-    generatedAt: loc(S.now), today, initialized: S.initialized, gitless: c.all.gitless,
+    generatedAt: loc(S.now), today, operator: c.me ?? null, initialized: S.initialized, gitless: c.all.gitless,
     product: S.project ?? { name: '未初始化', positioning: '' }, members: S.members,
     flows: FLOWS, stageName: STAGE_NAME, settings: { ...S.settings, history: S.settings.history.map((h) => ({ ...h, at: loc(h.at) })) },
     config: S.config.map((x) => ({ ...x, at: loc(x.at) })), modules: S.modules,

@@ -41,6 +41,8 @@ const rawVersion = (r, v, at, extra = []) => r.ok('version', 'new', '--version',
 // Creating a version also settles the "version and owners" config item, which can only be confirmed once a version exists.
 const newVersion = (r, v, at, extra = []) => { const out = rawVersion(r, v, at, extra); r.ok('config', 'set', '--item', 'version_owners', '--status', 'confirmed', '--quote', '确认', '--by', 'xiaolin', '--at', '2026-08-20T10:00'); return out }
 /** Register one confirmed P0 requirement item, which the requirements gate asks for. */
+// What the cockpit lists as waiting for someone, as "kind：title" lines.
+const inbox = (r) => { r.ok('render'); return JSON.parse(readFileSync(join(r.root, 'cockpit.html'), 'utf8').match(/const DATA = (\{.*\});\n/)[1]).inbox.map((i) => `${i.kind}：${i.title}（${i.who.join('、')}）`).join('\n') }
 function feat(r, v, at) {
   const id = r.ok('item', 'add', '--version', v, '--name', '预约时段', '--priority', 'P0', '--by', 'ai', '--at', at).match(/编号：(\S+?)（/)[1]
   r.ok('item', 'confirm', '--version', v, '--item', id, '--quote', '确认', '--by', 'xiaolin', '--at', at)
@@ -183,9 +185,11 @@ test('gate settings: only members may change them, test and release stay human, 
   const RS = ['review', 'resolve', ...V, '--review', 'RV-xiaolin-001']
   r.no(/没有第 3 条意见/, ...RS, '--finding', '3', '--how', 'fixed', '--note', 'x', '--by', 'ai')
   r.ok(...RS, '--finding', '1', '--how', 'fixed', '--note', 'requirements.md 补了截止时间', '--by', 'ai', '--at', '2026-10-02T11:30')
+  assert.match(inbox(r), /评审意见：v1\.0\.0 有 1 条评审意见还没处理（xiaolin）/)
   // Leaving a finding as it is belongs to a person, with their own words.
   r.no(/不是在册成员/, ...RS, '--finding', '2', '--how', 'wontfix', '--note', '下一版再定', '--quote', '并发这条这版先不写', '--by', 'ai')
   r.ok(...RS, '--finding', '2', '--how', 'wontfix', '--quote', '并发这条这版先不写', '--by', 'xiaolin', '--at', '2026-10-02T11:40')
+  assert.doesNotMatch(inbox(r), /评审意见/)
   // A failed round stays failed until the same perspective reviews again.
   r.no(/改完要再评一轮/, ...C, '--signer', 'xiaolin', '--quote', '好', '--by', 'ai', '--at', '2026-10-02T11:50')
   r.no(/缺少 --quote/, ...RA, '--reviewer', 'azhe', '--verdict', 'pass', '--relayed-by', 'xiaolin', '--by', 'ai')
@@ -234,6 +238,8 @@ test('release needs the product owner and a downstream check for every other ope
   const [a1, a2, a3] = r.state().versions.find((v) => v.id === 'v1.0.0').cases.filter((x) => x.type === 'acceptance').map((x) => x.id)
   r.no(/没有通过的执行记录/, 'case', 'accept', ...V, '--case', a1, '--quote', '过', '--by', 'xiaolin')
   assert.match(r.ok('case', 'result', ...V, '--case', a1, '--result', 'pass', '--actual', '线上预约成功，截图已传', '--build', 'b1', '--by', 'ai', '--at', '2026-10-08T23:20'), /还要人验收/)
+  // The cockpit tells the product owner that a case ran and is waiting for a person.
+  assert.match(inbox(r), /等你验收：v1\.0\.0 有 1 条生产验收用例执行通过，等人验收（xiaolin）/)
   assert.equal(check('2026-10-08T23:30').includes(`还没验收：${a1}（执行通过，等人验收）、${a2}（未执行）、${a3}（未执行）`), true)
   r.no(/一次只记一条/, 'case', 'accept', ...V, '--case', `${a1},${a2}`, '--quote', '都过了', '--by', 'xiaolin')
   r.no(/不是在册成员/, 'case', 'accept', ...V, '--case', a1, '--quote', '过', '--by', 'ai')
@@ -707,9 +713,11 @@ test('changes: registered before the documents move, growing the scope needs a d
   assert.match(r.ok('change', 'handle', ...V, ...C, '--target', 'test-cases', '--by', 'ai', '--at', '2026-10-02T12:00'), /已改但还有待确认/)
   // Edited but still carrying something unconfirmed: visible in status, and the change cannot be closed over it.
   assert.match(r.ok('status'), /已改但还有待确认：需求文档（性能口径 96 个时段还没确认）/)
+  assert.match(inbox(r), /等你确认：v1\.0\.0 的变更「新增预约取消」里有内容等你确认（xiaolin）/)
   r.no(/还有待确认的内容：需求文档/, 'change', 'close', ...V, ...C, '--quote', '改完了，可以', '--by', 'xiaolin', '--at', '2026-10-02T12:10')
   assert.match(r.ok('change', 'handle', ...V, ...C, '--target', 'requirements,design-spec', '--by', 'ai', '--at', '2026-10-02T12:20'), /都处理完了/)
   assert.match(r.ok('change', 'list', ...V), /范围扩大（D-xiaolin-001） \| 文档都处理完了，等使用者确认完结 \| 2026-10-02 10:10 登记/)
+  assert.match(inbox(r), /等你确认：v1\.0\.0 的变更「新增预约取消」文档都改完了，等你确认完结（xiaolin）/)
   // Finishing a change is the person's call, never the agent's.
   r.no(/不是在册成员/, 'change', 'close', ...V, ...C, '--quote', '改完了', '--by', 'ai')
   r.ok('change', 'close', ...V, ...C, '--quote', '这次变更我看过了，可以', '--by', 'xiaolin', '--at', '2026-10-02T13:00')
@@ -717,6 +725,7 @@ test('changes: registered before the documents move, growing the scope needs a d
   const ch = r.state().versions[0].changes[0]
   assert.equal(ch.closed.by, 'xiaolin'); assert.deepEqual(ch.targets.map((t) => t.key), ['requirements', 'design-spec', 'test-cases'])
   assert.match(r.ok('status'), /变更：1 条，全部已完结/)
+  assert.doesNotMatch(inbox(r), /新增预约取消/)
   // A decision that has been overridden no longer backs a wider scope.
   r.ok('decision', 'add', ...V, '--question', '取消功能放哪个版本', '--decision', '挪到下个版本', '--quote', '取消还是下版再做', '--replaces', 'D-xiaolin-001', '--by', 'xiaolin', '--at', '2026-10-03T09:00')
   r.no(/已经被 D-xiaolin-002 替代/, ...O, '--scope-impact', 'expand', '--affects', 'requirements', '--decision', 'D-xiaolin-001', '--by', 'ai', '--at', '2026-10-03T09:10')
