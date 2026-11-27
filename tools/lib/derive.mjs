@@ -153,7 +153,7 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
         const id = e.item ?? e.defect ?? e.dec ?? e.chg ?? e.tc ?? e.rv
         if (ledger.has(id)) { bad(`编号 ${id} 已经被占用（${ledger.get(id)} 里先登记的那条生效）。这条后登记的没有生效：作废它再重新登记，会拿到新编号`); continue }
         ledger.set(id, v.id)
-        if (e.type === 'review_add') v.reviews.set(id, { id, stage: e.stage, perspective: e.perspective, reviewer: e.reviewer, verdict: e.verdict, summary: e.summary ?? null, findings: (e.findings ?? []).map((text, i) => ({ n: i + 1, text, resolved: null })), at: e.at, by: e.by })
+        if (e.type === 'review_add') v.reviews.set(id, { id, stage: e.stage, perspective: e.perspective, reviewer: e.reviewer, verdict: e.verdict, summary: e.summary ?? null, findings: (e.findings ?? []).map((text, i) => ({ n: i + 1, text, resolved: null })), quote: e.quote ?? null, relayedBy: e.relayed_by ?? null, at: e.at, by: e.by })
         else if (e.type === 'case_add') v.cases.set(id, { id, title: e.title, priority: e.priority, type: e.case_type, module: e.module ?? null, items: e.items ?? [], status: 'pending', at: e.at, by: e.by, runs: [], defect: null, why: null, waiver: null })
         else if (e.type === 'decision_add') {
           // A decision that overrides an earlier one retires it; the old one stays in the record, marked as replaced.

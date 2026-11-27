@@ -177,14 +177,15 @@ test('gate settings: only members may change them, test and release stay human, 
   r.ok(...RS, '--finding', '1', '--how', 'fixed', '--note', 'requirements.md 补了截止时间', '--by', 'ai', '--at', '2026-10-02T11:30')
   // Leaving a finding as it is belongs to a person, with their own words.
   r.no(/不是在册成员/, ...RS, '--finding', '2', '--how', 'wontfix', '--note', '下一版再定', '--quote', '并发这条这版先不写', '--by', 'ai')
-  r.ok(...RS, '--finding', '2', '--how', 'wontfix', '--note', '下一版再定', '--quote', '并发这条这版先不写', '--by', 'xiaolin', '--at', '2026-10-02T11:40')
+  r.ok(...RS, '--finding', '2', '--how', 'wontfix', '--quote', '并发这条这版先不写', '--by', 'xiaolin', '--at', '2026-10-02T11:40')
   // A failed round stays failed until the same perspective reviews again.
   r.no(/改完要再评一轮/, ...C, '--signer', 'xiaolin', '--quote', '好', '--by', 'ai', '--at', '2026-10-02T11:50')
-  assert.match(r.ok(...RA, '--reviewer', 'azhe', '--verdict', 'pass', '--by', 'ai', '--at', '2026-10-02T12:00'), /研发视角第 2 轮，通过/)
+  r.no(/缺少 --quote/, ...RA, '--reviewer', 'azhe', '--verdict', 'pass', '--relayed-by', 'xiaolin', '--by', 'ai')
+  assert.match(r.ok(...RA, '--reviewer', 'azhe', '--verdict', 'pass', '--relayed-by', 'xiaolin', '--quote', '阿哲又看了一遍说可以了', '--by', 'ai', '--at', '2026-10-02T12:00'), /研发视角第 2 轮，通过/)
   r.ok(...C, '--signer', 'xiaolin', '--quote', '好', '--by', 'ai', '--at', '2026-10-02T13:00')
   const so = r.state().versions[0].stages[0].signoff
-  assert.equal(so.mode, 'review_human'); assert.deepEqual(so.review, ['RV-xiaolin-002']); assert.equal(so.by, 'xiaolin')
-  assert.match(r.ok('review', 'list', ...V), /RV-xiaolin-001 \| 需求分析 \| 研发 \| 不通过[^\n]*\n    1\. 没写取消预约的截止时间 → 已改：requirements.md 补了截止时间\n    2\. 并发预约没有验收标准 → 不改：下一版再定（小林「并发这条这版先不写」）/)
+  assert.equal(so.mode, 'review_human'); assert.deepEqual(so.review, ['RV-xiaolin-001', 'RV-xiaolin-002']); assert.equal(so.by, 'xiaolin')
+  assert.match(r.ok('review', 'list', ...V), /RV-xiaolin-001 \| 需求分析 \| 研发 \| 不通过[^\n]*\n    1\. 没写取消预约的截止时间 → 已改：requirements.md 补了截止时间\n    2\. 并发预约没有验收标准 → 不改，小林「并发这条这版先不写」\nRV-xiaolin-002 \| 需求分析 \| 研发 \| 通过 \| [^|]*阿哲（小林 转述） 原话「阿哲又看了一遍说可以了」/)
 
   // Automatic release: only where a member opened the gate, on two independent agent reviews, with nothing taken on someone's word.
   r.ok('settings', 'set', '--key', 'gate.design', '--value', 'auto', '--quote', '设计这关交给评审团自动放行', '--by', 'xiaolin', '--at', '2026-10-03T08:00')
@@ -200,7 +201,7 @@ test('gate settings: only members may change them, test and release stay human, 
   r.ok('stage', 'check', ...V, '--stage', 'design', '--check', 'a|ok|b', '--by', 'ai', '--at', '2026-10-03T11:10')
   assert.match(r.ok(...D, '--by', 'ai', '--at', '2026-10-03T11:20'), /由评审团自动放行，没有人签收/)
   const sd = r.state().versions[0].stages[1].signoff
-  assert.equal(sd.mode, 'auto'); assert.equal(sd.by, 'review-panel'); assert.equal(sd.review.length, 2); assert.equal(sd.quote, null)
+  assert.equal(sd.mode, 'auto'); assert.equal(sd.by, 'review-panel'); assert.equal(sd.review.length, 3); assert.equal(sd.quote, null)
   assert.match(r.ok('check'), /检查通过/)
 })
 

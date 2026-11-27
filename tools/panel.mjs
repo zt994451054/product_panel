@@ -204,7 +204,8 @@ const commands = {
       value = Number(value); if (!Number.isInteger(value) || value < 1) fail('停滞天数必须是正整数')
       from = c.state.settings.stall[key.slice(11)]
     } else fail(`设置项「${key}」不合法。可选：${STAGES.filter((s) => !FIXED_HUMAN.includes(s)).map((s) => 'gate.' + s).join('、')}、stall_days.standard、stall_days.hotfix`)
-    return commit(c, 'project', { type: 'setting_set', key, value, from, quote: need(f, 'quote', '使用者原话') }, f, { byMember: true })
+    const hint = value === 'auto' ? `\n「${STAGE_NAME[stage]}」以后可以由评审团自动放行，但要同时满足：至少两个不同视角、都由没参与编写的独立 agent 评审并通过，意见都已改掉，门控里没有按口述记的条件。任何一条不满足，这一关仍然要人签收；写产出的会话自己评不算。把这些告诉使用者。` : value === 'review_human' ? `\n「${STAGE_NAME[stage]}」以后要先有通过的评审记录（评审人没参与编写），负责人才能签收。` : ''
+    return commit(c, 'project', { type: 'setting_set', key, value, from, quote: need(f, 'quote', '使用者原话') }, f, { byMember: true }) + hint
   },
   'config set'(c, f) {
     const item = c.defs.find((d) => d.id === f.item) ?? fail(`配置项「${f.item ?? ''}」不存在。可选：${c.defs.map((d) => d.id).join('、')}`)
@@ -306,10 +307,10 @@ const commands = {
       const told = check.checks.filter((x) => x.told)
       if (told.length) fail(`这次门控核对里有 ${told.length} 条是按口述记的、没有核实（${told.map((x) => x.text).join('；')}），不能自动放行，要由人签收`)
       if (rv.rs.some((r) => r.findings.some((x) => x.resolved?.how === 'wontfix'))) fail('有评审意见是使用者决定不改的，这一关要由人签收')
-      return commit(c, v.id, { type: 'stage_complete', stage, gate_check: check.id, signoff: { mode, by: 'review-panel', summary: need(f, 'summary', '评审结论摘要：评了什么、各视角的结论'), review: rv.last.map((r) => r.id) } }, f) + `\n「${STAGE_NAME[stage]}」由评审团自动放行，没有人签收。汇报时要告诉使用者这一关是自动放行的，以及评审看了什么。`
+      return commit(c, v.id, { type: 'stage_complete', stage, gate_check: check.id, signoff: { mode, by: 'review-panel', summary: need(f, 'summary', '评审结论摘要：评了什么、各视角的结论'), review: rv.rs.map((r) => r.id) } }, f) + `\n「${STAGE_NAME[stage]}」由评审团自动放行，没有人签收。汇报时要告诉使用者这一关是自动放行的，以及评审看了什么。`
     }
     if (!v.waiting || Date.parse(v.waiting.since) < Date.parse(check.at)) fail('签收前要先把本阶段摘要和门控核对结果给签收人看，并记录请求签收（stage request，在最近一次门控核对之后）')
-    const signoff = { mode, ...(mode === 'review_human' ? { review: rv.last.map((r) => r.id) } : {}) }
+    const signoff = { mode, ...(mode === 'review_human' ? { review: rv.rs.map((r) => r.id) } : {}) }
     const signer = member(c, need(f, 'signer', '签收人'), '签收人')
     if (!Object.values(v.owners).includes(signer)) fail(`签收人必须是 ${v.id} 登记的负责人之一`)
     if (stage === 'release' && signer !== v.owners.product) fail('发布完成的交付确认只能由产品负责人签收')
@@ -447,7 +448,10 @@ const commands = {
     const verdict = oneOf(f.verdict, ['pass', 'fail'], '评审结论 --verdict'), findings = [].concat(f.finding ?? []).filter((x) => x !== true).map((x) => String(x).trim())
     if (verdict === 'fail' && !findings.length) fail('结论是不通过时，至少要有一条 --finding 说明哪里不通过')
     const id = nextId(c, 'RV'), n = v.reviews.filter((r) => r.stage === stage && r.perspective === f.perspective && Date.parse(r.at) >= Date.parse(v.current.since)).length + 1
-    const out = commit(c, v.id, { type: 'review_add', rv: id, stage, perspective: need(f, 'perspective', '评审视角，如 产品、研发、测试、安全'), reviewer, verdict, findings, ...pick(f, ['summary']) }, f)
+    // The agent often hears a member's review second-hand; that is recorded as such, with the words that were passed on.
+    const relayed = f['relayed-by'] ? { relayed_by: member(c, f['relayed-by'] === 'me' ? c.me : f['relayed-by'], '转述人'), quote: need(f, 'quote', '转述的评审人原话') } : pick(f, ['quote'])
+    if (relayed.relayed_by && who.startsWith('agent:')) fail('--relayed-by 只用于成员的评审是别人转述的情况')
+    const out = commit(c, v.id, { type: 'review_add', rv: id, stage, perspective: need(f, 'perspective', '评审视角，如 产品、研发、测试、安全'), reviewer, verdict, findings, ...relayed, ...pick(f, ['summary']) }, f)
     return out + `\n编号：${id}（${f.perspective}视角第 ${n} 轮，${verdict === 'pass' ? '通过' : '不通过'}${findings.length ? `，${findings.length} 条意见要逐条处理：review resolve` : ''}）。${n > 2 ? '同一视角已经超过两轮：把还没解决的问题列给使用者决定，不再自己改了再评。' : ''}`
   },
   'review resolve'(c, f) {
@@ -455,14 +459,15 @@ const commands = {
     const n = Number(need(f, 'finding', '第几条意见')), x = r.findings.find((y) => y.n === n) ?? fail(`评审 ${r.id} 没有第 ${f.finding} 条意见，它一共 ${r.findings.length} 条`)
     const how = oneOf(f.how, ['fixed', 'wontfix'], '怎么处理的 --how')
     // Not acting on a finding is a person's call; the agent cannot dismiss a reviewer's objection by itself.
-    const e = { type: 'review_resolve', rv: r.id, finding: n, how, note: need(f, 'note', how === 'fixed' ? '改了什么、改在哪' : '为什么不改') }
-    if (how === 'wontfix') e.quote = need(f, 'quote', '决定不改的成员的原话')
+    const e = { type: 'review_resolve', rv: r.id, finding: n, how }
+    if (how === 'fixed') e.note = need(f, 'note', '改了什么、改在哪')
+    else { e.quote = need(f, 'quote', '决定不改的成员的原话'); if (f.note) e.note = f.note }
     return commit(c, v.id, e, f, { byMember: how === 'wontfix' }) + `\n「${x.text}」已记为${how === 'fixed' ? '已改' : '不改'}。`
   },
   'review list'(c, f) {
     const v = versionOf(c, f), nm = (id) => id.startsWith('agent:') ? id.slice(6) : c.state.members.find((m) => m.id === id)?.name ?? id
     const rs = f.stage ? v.reviews.filter((r) => r.stage === oneOf(f.stage, STAGES, '阶段')) : v.reviews
-    return rs.length ? rs.map((r) => `${r.id} | ${STAGE_NAME[r.stage]} | ${r.perspective} | ${r.verdict === 'pass' ? '通过' : '不通过'} | ${r.at.slice(0, 16).replace('T', ' ')} ${nm(r.reviewer)}${r.summary ? ' | ' + r.summary : ''}` + r.findings.map((x) => `\n    ${x.n}. ${x.text} → ${x.resolved ? (x.resolved.how === 'fixed' ? '已改：' : '不改：') + x.resolved.note + (x.resolved.quote ? `（${nm(x.resolved.by)}「${x.resolved.quote}」）` : '') : '未处理'}`).join('')).join('\n') : `${v.id} 还没有评审记录。`
+    return rs.length ? rs.map((r) => `${r.id} | ${STAGE_NAME[r.stage]} | ${r.perspective} | ${r.verdict === 'pass' ? '通过' : '不通过'} | ${r.at.slice(0, 16).replace('T', ' ')} ${nm(r.reviewer)}${r.relayedBy ? `（${nm(r.relayedBy)} 转述）` : ''}${r.quote ? ` 原话「${r.quote}」` : ''}${r.summary ? ' | ' + r.summary : ''}` + r.findings.map((x) => `\n    ${x.n}. ${x.text} → ${x.resolved ? (x.resolved.how === 'fixed' ? '已改：' + x.resolved.note : `不改，${nm(x.resolved.by)}「${x.resolved.quote}」${x.resolved.note ? '（' + x.resolved.note + '）' : ''}`) : '未处理'}`).join('')).join('\n') : `${v.id} 还没有评审记录。`
   },
   'case add'(c, f) {
     const v = versionOf(c, f), items = list(f.items), miss = items.filter((id) => !v.items.some((x) => x.id === id))
@@ -703,10 +708,11 @@ const HELP = `用法：node tools/panel.mjs <命令> [--参数 值 ...]
   case regress --case 用例,用例 --reason --by                   （实现或文档变了、要重新执行。需求条目变更、缺陷修复后会自动标）
   case waive --case --scope --quote [--until --decision] --by   （不通过也往下走，只有人能定，--by 是豁免的成员）
   case list [--status ${Object.keys(CASE_STATUS).join('|')}]
-  review add --stage --perspective 视角 --reviewer 成员标识|agent:说明 --verdict pass|fail [--finding 意见 --finding 意见 --summary] --by
-      （评审人没有参与编写；独立会话或子 agent 写 agent:说明。每条意见一个 --finding；不通过的改完要再评一轮）
-  review resolve --review --finding 第几条 --how fixed|wontfix --note [--quote] --by
-      （fixed 写改了什么；wontfix 是不改，只有成员能定，要他的原话，--by 是他）
+  review add --stage --perspective 视角 --reviewer 成员标识|agent:说明 --verdict pass|fail [--finding 意见 --finding 意见 --summary --quote --relayed-by 成员] --by
+      （评审人没有参与编写；独立会话或子 agent 写 agent:说明。每条意见一个 --finding；不通过的改完要再评一轮。
+        成员的评审是别人转述给你的：--relayed-by 写转述的人，--quote 写转述的原话）
+  review resolve --review --finding 第几条 --how fixed|wontfix [--note --quote] --by
+      （fixed 要 --note 写改了什么、改在哪；wontfix 是不改，只有成员能定，要 --quote 他的原话，--by 是他）
   review list [--stage]
   defect open --title --severity P0|P1|P2|P3 --found-in self_test|test|prod_verify|acceptance [--module --case 已登记的用例编号] --by
   defect status --defect --to fixing|fixed|verifying|open [--assignee --build --note] --by
