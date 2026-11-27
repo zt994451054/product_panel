@@ -5,10 +5,10 @@
 **步骤：**
 0. 按 AGENTS.md §4 读相关规范：需求写法和验收标准看 `standards/product/`，原型和交互还要看 `standards/design/DESIGN.md`、`standards/product/interaction/` 中对应终端的文件
 1. **如是从需求池纳入新需求**（启动版本或中途补充）：
-   - 读取 `foundation/product/backlog.md`，找到目标需求点（状态为「已确认」）
-   - 更新 backlog.md：「纳入版本」填当前版本号，状态改为「已纳入版本」（SOP-00.5）
-2. 在 `versions/{当前版本}/product/requirements.md` 下创建或补充功能模块（将 backlog 需求点展开为完整需求）
-   - 功能清单每新增一行，运行 `item add` 登记，把分配的编号填进表里；状态不写在文档里。使用者确认某条需求后运行 `item confirm`（`--quote` 填原话）；决定不在本版本做的运行 `item drop`
+   - 运行 `req list` 找到目标需求点；有补充说明的再读 `foundation/product/backlog.md` 里对应的一节
+   - 放进哪个版本由使用者定：用 `req plan` 记下他的原话（SOP-00.5）。还没评审过的条目，他说了要放进这个版本就可以直接记
+2. 在 `versions/{当前版本}/product/requirements.md` 下创建或补充功能模块（将需求池的需求点展开为完整需求）
+   - 功能清单每新增一行，运行 `item add` 登记（来自需求池的带 `--req 需求池编号`），把分配的编号填进表里；状态不写在文档里。使用者确认某条需求后运行 `item confirm`（`--quote` 填原话）；决定不在本版本做的运行 `item drop`
    - 改写已有需求、重做设计或原型前，先运行 `decision list --version {当前版本}`，不违背仍有效的决定
    - 需求依赖但没亲自验证过的事实（第三方能力、现有系统支持、线上数据），写进「实现前提与待验证假设」，标出哪些是关键假设
    - 请使用者确认需求时，把未验证的假设一起列出来；待确认问题有了答复，按原话用 `decision add` 登记。需求条目的优先级和内容一起确认：`item add` 时填的优先级只是你的建议，请使用者确认条目时把优先级一起列给他；他改了优先级，`item confirm` 带 `--priority`

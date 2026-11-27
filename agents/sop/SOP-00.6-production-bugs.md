@@ -41,6 +41,6 @@
 
 - 立即热修复（hotfix）→ 触发 **SOP-11**；`version new --flow hotfix --fixes {编号}` 只接受已登记、且定为立即热修复的生产缺陷
 - 纳入维护版本（maintenance）→ 目标版本待定，积累后开 patch 版本，建版本时用 `--fixes {编号}` 带上
-- 纳入产品版本（product）→ `--target` 写具体版本号，同步加入该版本 `foundation/product/backlog.md`（性质为 bug 修复，不是需求）；那个版本建立时用 `--fixes {编号}` 带上
+- 纳入产品版本（product）→ `--target` 写具体版本号（不另外登记到需求池：它是缺陷修复，不是需求）；那个版本建立时用 `--fixes {编号}` 带上
 
 **完成标志**：生产缺陷已用命令登记，使用者定的严重程度和处理策略已用 `prod decide` 记录，production-bugs.md 有对应的叙述，后续动作已触发

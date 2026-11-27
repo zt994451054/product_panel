@@ -8,7 +8,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { git, isoIn, profilePaths, profileTemplate, readAll, readDefs, readProfile, writeEvent } from './lib/store.mjs'
 import { renderCockpit } from './lib/cockpit.mjs'
-import { CASE_STATUS, CASE_TYPE, CHANGE_IMPACT, CHANGE_TARGETS, CHANGE_TYPE, CONFIG_STATUS, DEFECT_FOUND, DEFECT_NEXT, DEFECT_STATUS, FIXED_HUMAN, FLOWS, ITEM_STATUS, MODES, PROD_STATUS, PROD_STRATEGY, STAGES, STAGE_NAME, dayIn, derive } from './lib/derive.mjs'
+import { CASE_STATUS, CASE_TYPE, CHANGE_IMPACT, CHANGE_TARGETS, CHANGE_TYPE, CONFIG_STATUS, DEFECT_FOUND, DEFECT_NEXT, DEFECT_STATUS, FIXED_HUMAN, FLOWS, ITEM_STATUS, MODES, PROD_STATUS, REQ_STATUS, PROD_STRATEGY, STAGES, STAGE_NAME, dayIn, derive } from './lib/derive.mjs'
 
 class Fail extends Error {}
 const fail = (msg) => { throw new Fail(msg) }
@@ -56,7 +56,7 @@ function versionOf(c, f) {
  * compete for a number. Without a known operator the number is a short random code instead.
  */
 function nextId(c, prefix) {
-  const taken = new Set(c.all.events.map((e) => e.item ?? e.defect ?? e.dec ?? e.chg ?? e.tc ?? e.rv ?? e.prod).filter(Boolean))
+  const taken = new Set(c.all.events.map((e) => e.item ?? e.defect ?? e.dec ?? e.chg ?? e.tc ?? e.rv ?? e.prod ?? e.req).filter(Boolean))
   if (c.me) {
     const mine = [...taken].filter((id) => id.startsWith(`${prefix}-${c.me}-`)).map((id) => Number(id.slice(prefix.length + c.me.length + 2))).filter(Number.isInteger)
     return `${prefix}-${c.me}-${String(Math.max(0, ...mine) + 1).padStart(3, '0')}`
@@ -68,6 +68,7 @@ function nextId(c, prefix) {
   }
 }
 const prodOf = (c, f) => c.state.prods.find((x) => x.id === need(f, 'prod', '生产缺陷编号')) ?? fail(`没有生产缺陷 ${f.prod}。已登记：${c.state.prods.map((x) => x.id).join('、') || '（还没有）'}`)
+const reqOf = (c, f) => c.state.reqs.find((x) => x.id === need(f, 'req', '需求池编号')) ?? fail(`需求池里没有 ${f.req}。已登记：${c.state.reqs.map((x) => x.id).join('、') || '（还没有）'}`)
 const itemOf = (v, f) => v.items.find((x) => x.id === need(f, 'item', '需求条目编号')) ?? fail(`${v.id} 没有需求条目 ${f.item}。已有：${v.items.map((x) => x.id).join('、') || '（还没有）'}`)
 const defectOf = (v, f) => v.defects.find((x) => x.id === need(f, 'defect', '缺陷编号')) ?? fail(`${v.id} 没有缺陷 ${f.defect}。已有：${v.defects.map((x) => x.id).join('、') || '（还没有）'}`)
 const changeOf = (v, f) => v.changes.find((x) => x.id === need(f, 'change', '变更编号')) ?? fail(`${v.id} 没有变更 ${f.change}。已有：${v.changes.map((x) => x.id).join('、') || '（还没有）'}`)
@@ -390,9 +391,40 @@ const commands = {
     const ps = c.state.prods
     return ps.length ? ps.map((p) => `${p.id} | ${p.severity}${p.confirmed ? '' : '（AI 建议，待确认）'} | ${PROD_STATUS[p.status]} | 发现于 ${p.foundIn}，${dayIn(c.state.tz, p.at)} | ${p.decision ? `${PROD_STRATEGY[p.decision.strategy]}${p.fixVersions.length ? '，' + p.fixVersions.join('、') : p.decision.target ? '，目标 ' + p.decision.target : '，目标版本待定'}（${p.decision.by}：「${p.decision.quote}」）` : '处理方式待定'}${p.closed ? ` | ${p.closed.by}：「${p.closed.quote}」（${p.closed.reason}）` : ''} | ${p.title}`).join('\n') : '还没有登记生产缺陷。'
   },
+  'req add'(c, f) {
+    const id = nextId(c, 'REQ')
+    return commit(c, 'project', { type: 'req_add', req: id, title: need(f, 'title', '需求标题，一句话'), ...pick(f, ['desc', 'from', 'note']) }, f)
+      + `\n编号：${id}（待评审）。做不做、优先级、放进哪个版本都由使用者定：他定了以后用 req decide、req plan 记原话。要补充的背景写在 foundation/product/backlog.md 里用这个编号的一节，没有就不写。`
+  },
+  'req decide'(c, f) {
+    const q = reqOf(c, f), to = oneOf(f.to, ['confirmed', 'deferred', 'rejected'], '评审结论 --to')
+    if (q.status === 'released') fail(`${q.id} 已经随 ${q.version} 上线，评审结论不再改。还要调整就另提一条需求`)
+    if (f.priority) oneOf(f.priority, ['P0', 'P1', 'P2', 'P3'], '优先级 --priority')
+    if (to !== 'confirmed' && !f.reason) fail('推迟或拒绝要写明原因 --reason（一句话，来自使用者说的）')
+    const out = commit(c, 'project', { type: 'req_decide', req: q.id, to, ...pick(f, ['priority', 'reason', 'note']), quote: need(f, 'quote', '使用者的原话') }, f, { byMember: true })
+    return out + `\n${q.id}（${q.title}）：${REQ_STATUS[to]}${f.priority ? '，优先级 ' + f.priority : ''}。` + (to !== 'confirmed' && q.plan ? `已从 ${q.version} 里拿出来；那个版本的需求文档里已经展开的内容按变更流程处理（change open）。` : to === 'confirmed' && !q.plan ? '已确认只说明值得做，还没排进版本；使用者定了放哪个版本后用 req plan 记。' : '')
+  },
+  'req plan'(c, f) {
+    const q = reqOf(c, f), ver = need(f, 'version', '放进哪个版本')
+    if (!/^v\d+\.\d+\.\d+$/.test(ver)) fail('版本号格式应为 v1.2.3')
+    if (q.status === 'released') fail(`${q.id} 已经随 ${q.version} 上线`)
+    if (q.status === 'rejected') fail(`${q.id} 的评审结论是「已拒绝」（${q.decision.by}：「${q.decision.quote}」）。使用者改主意要做了，先用 req decide --to confirmed 记下他的原话`)
+    const v = c.state.versions.find((x) => x.id === ver)
+    if (v && ['released', 'abandoned'].includes(v.status)) fail(`${ver} ${v.status === 'released' ? '已经发布' : '已经放弃'}，不能再往里放需求`)
+    const out = commit(c, 'project', { type: 'req_plan', req: q.id, version: ver, quote: need(f, 'quote', '使用者的原话'), ...pick(f, ['note']) }, f, { byMember: true })
+    // Once requirements are signed off (or the flow has no such stage), adding to the version is a scope change.
+    const late = !!v && v.status !== 'planned' && v.stages.find((s) => s.key === 'requirements')?.state !== 'open'
+    return out + `\n${q.id}（${q.title}）已纳入 ${ver}${v ? '' : '（这个版本还没建）'}。` + (late ? `${ver} 的需求阶段已经过了，这是范围变更：先按变更流程登记（change open），负责人确认后再改需求文档。` : `在 ${ver} 的需求文档里展开时，功能清单的条目用 item add --req ${q.id} 登记，能看出它来自哪条需求。`)
+  },
+  'req list'(c, f) {
+    const qs = c.state.reqs.filter((q) => !f.status || q.status === oneOf(f.status, Object.keys(REQ_STATUS), '状态 --status'))
+    return qs.length ? qs.map((q) => `${q.id} | ${REQ_STATUS[q.status]}${q.version ? ' ' + q.version + (q.versionExists ? '' : '（还没建）') : ''} | ${q.priority ?? '优先级未定'} | ${dayIn(c.state.tz, q.at)}${q.from ? ' ' + q.from + ' 提出' : ''} | ${q.title}${q.plan ? ` | ${q.plan.by}：「${q.plan.quote}」` : q.decision ? ` | ${q.decision.by}：「${q.decision.quote}」${q.decision.reason ? '（' + q.decision.reason + '）' : ''}` : ''}${q.items.length ? ' | 展开为 ' + q.items.join('、') : ''}`).join('\n') : c.state.reqs.length ? '没有这个状态的需求。' : '需求池还是空的。'
+  },
   'item add'(c, f) {
-    const v = versionOf(c, f), id = nextId(c, 'FEAT')
-    return commit(c, v.id, { type: 'item_add', item: id, module: f.module ?? null, name: need(f, 'name', '功能描述，一句话'), priority: oneOf(f.priority, ['P0', 'P1', 'P2'], '优先级 --priority'), ...(f.source ? { source: f.source } : {}) }, f) + `\n编号：${id}（草稿）。在 requirements.md 的功能清单里用这个编号。优先级 ${f.priority} 和内容一样还没确认：请使用者确认这条时把优先级一起列给他。`
+    const v = versionOf(c, f)
+    if (f.req) { const q = reqOf(c, f); if (q.version !== v.id) fail(`${q.id}（${q.title}）${q.version ? '纳入的是 ' + q.version : '还没有纳入任何版本'}，不是 ${v.id}。放进哪个版本由使用者定，用 req plan 记下他的原话后再登记`) }
+    const id = nextId(c, 'FEAT')
+    return commit(c, v.id, { type: 'item_add', item: id, module: f.module ?? null, name: need(f, 'name', '功能描述，一句话'), priority: oneOf(f.priority, ['P0', 'P1', 'P2'], '优先级 --priority'), ...(f.source ? { source: f.source } : {}), ...(f.req ? { req: f.req } : {}) }, f) + `\n编号：${id}（草稿）。在 requirements.md 的功能清单里用这个编号。优先级 ${f.priority} 和内容一样还没确认：请使用者确认这条时把优先级一起列给他。`
   },
   'item confirm'(c, f) {
     const v = versionOf(c, f), it = itemOf(v, f)
@@ -684,6 +716,8 @@ function statusText(c, only) {
   lines.push(l0.length ? `配置：必须最先完成的还差 ${l0.map((x) => x.name).join('、')}。完成前不能推进任何阶段` : `配置：必须项已就绪${l1.length ? ` · 会卡阶段的待办 ${l1.length} 项：${l1.map((x) => `${x.name}（${CS[x.status]}${STAGE_NAME[x.before] ? '，进入' + STAGE_NAME[x.before] + '前' : x.before === 'first_upload' ? '，第一次上传文件前' : ''}）`).join('、')}` : ''}${l2.length ? ` · 不阻断的 ${l2.length} 项未完成：${l2.map((x) => x.name).join('、')}` : ''}`)
   const openProds = s.prods.filter((p) => !['fixed', 'closed'].includes(p.status))
   if (openProds.length) lines.push(`生产缺陷：未修复 ${openProds.length} 条（${openProds.map((p) => `${p.id} ${p.severity}${p.confirmed ? '' : '?'} ${p.title}：${PROD_STATUS[p.status]}${p.fixVersions.length ? ' ' + p.fixVersions.join('、') : ''}`).join('；')}）${openProds.some((p) => !p.decision) ? '。还没定怎么处理的，严重程度和处理方式要使用者定（prod decide）' : ''}`)
+  const toReview = s.reqs.filter((q) => q.status === 'pending'), unplanned = s.reqs.filter((q) => q.status === 'confirmed')
+  if (toReview.length || unplanned.length) lines.push(`需求池：${[toReview.length ? `待评审 ${toReview.length} 条（${toReview.slice(0, 5).map((q) => `${q.id} ${q.title}`).join('；')}${toReview.length > 5 ? ' 等' : ''}）` : '', unplanned.length ? `已确认还没排版本 ${unplanned.length} 条` : ''].filter(Boolean).join('，')}。细节看 req list`)
   const on = s.modules.filter((m) => m.status === 'on').map((m) => ({ i18n: '多语言', planning: '产品规划', smoke: '冒烟测试' }[m.id]))
   if (on.length) lines.push(`已启用的可选模块：${on.join('、')}`)
   if (s.projectConflicts.length) lines.push(`⚠ 项目级记录有 ${s.projectConflicts.length} 条矛盾：`, ...s.projectConflicts.map((x) => `  - ${x.why}`))
@@ -766,7 +800,7 @@ const HELP = `用法：node tools/panel.mjs <命令> [--参数 值 ...]
   stage rollback --from --to --reason --quote [--ref] --by      （不用 --stage）
 
 需求条目、用例、缺陷、决定、变更、评审（都要 --version；编号由命令分配：成员标识 + 他自己的流水号，如 BUG-lin-003）
-  item add --name --priority P0|P1|P2 [--module --source] --by
+  item add --name --priority P0|P1|P2 [--module --source --req 来自需求池的哪一条] --by
   item confirm --item --quote [--priority] --by                （--by 是确认的成员；确认包含优先级，他改了优先级就带 --priority）
   item change --item --ref 变更编号 [--note] --by                 （变更编号要先用 change open 登记）
   item drop --item --reason --quote --by                       （移出本版本，--by 是决定的成员）
@@ -800,6 +834,10 @@ const HELP = `用法：node tools/panel.mjs <命令> [--参数 值 ...]
       （严重程度和处理方式由使用者定，--by 是他本人；可以再记一次来改。修它的版本发布后自动变成已修复）
   prod close --prod --reason --quote --by                      （不修了：不是缺陷、重复、接受现状；--by 是决定的成员）
   prod list
+  req add --title [--desc 两三句背景 --from 谁提出的 --note] --by   （需求池：记一条想法，分配编号；做不做由使用者定）
+  req decide --req --to confirmed|deferred|rejected [--priority P0|P1|P2|P3 --reason] --quote --by   （评审结论和优先级；--by 是决定的成员；推迟、拒绝要 --reason；可以再记，以后一条为准）
+  req plan --req --version --quote --by                        （纳入哪个版本，--by 是决定的成员；版本可以还没建；那个版本发布后自动变成已上线）
+  req list [--status pending|confirmed|planned|released|deferred|rejected]
   decision add --question --decision --quote [--refers-to --docs --replaces 旧决定编号] --by   （--by 是做决定的成员）
       （--quote 只放他说的话；「按建议」「可以」这类短话必须加 --refers-to 写明指的是上一条里的哪条建议；
         「你决定」「都行」「按规范来」不算决定，命令不记；推翻旧决定用 --replaces）

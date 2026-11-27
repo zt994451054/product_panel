@@ -840,3 +840,71 @@ test('cases: every item needs one before development, every case has to pass or 
   r.ok('item', 'drop', ...V, '--item', f2, '--reason', '延后', '--quote', '取消预约挪到下一版', '--by', 'xiaolin', '--at', at('07', '19'))
   assert.match(r.ok('status'), /用例：2 条（通过 1、已豁免 1）/)
 })
+
+test('backlog: numbers come from the command, review and version are a person\'s calls, the state follows the version', () => {
+  const r = ready()
+  r.ok('whoami', '--set', 'xiaolin')
+  const add = (title, ...extra) => r.ok('req', 'add', '--title', title, '--by', 'ai', '--at', '2026-09-01T10:00', ...extra).match(/编号：(\S+?)（/)[1]
+  const a = add('导出预约记录', '--desc', '门店每月要对账', '--from', '门店店长'), b = add('预约提醒短信'), c = add('积分商城')
+  assert.deepEqual([a, b, c], ['REQ-xiaolin-001', 'REQ-xiaolin-002', 'REQ-xiaolin-003'])
+  assert.match(r.ok('status'), /需求池：待评审 3 条/)
+  assert.match(inbox(r), /等你评审：需求池有 3 条想法等评审（xiaolin）/)
+  const req = (id) => r.state().reqs.find((x) => x.id === id)
+
+  // Review: only a member decides, with their own words; "not now" and "no" need a reason.
+  r.no(/不是在册成员/, 'req', 'decide', '--req', a, '--to', 'confirmed', '--quote', '做', '--by', 'ai', '--at', '2026-09-02T10:00')
+  r.no(/原话/, 'req', 'decide', '--req', a, '--to', 'confirmed', '--by', 'xiaolin', '--at', '2026-09-02T10:00')
+  r.no(/需求池里没有/, 'req', 'decide', '--req', 'REQ-xiaolin-009', '--to', 'confirmed', '--quote', '做', '--by', 'xiaolin')
+  r.no(/原因/, 'req', 'decide', '--req', c, '--to', 'rejected', '--quote', '积分商城不做', '--by', 'xiaolin', '--at', '2026-09-02T10:00')
+  r.ok('req', 'decide', '--req', a, '--to', 'confirmed', '--priority', 'P1', '--quote', '导出要做，排 P1', '--by', 'xiaolin', '--at', '2026-09-02T10:00')
+  r.ok('req', 'decide', '--req', b, '--to', 'deferred', '--reason', '短信通道还没谈', '--quote', '短信先放放', '--by', 'xiaolin', '--at', '2026-09-02T10:10')
+  r.ok('req', 'decide', '--req', c, '--to', 'rejected', '--reason', '和产品定位无关', '--quote', '积分商城不做', '--by', 'xiaolin', '--at', '2026-09-02T10:20')
+  assert.deepEqual([a, b, c].map((id) => req(id).status), ['confirmed', 'deferred', 'rejected'])
+  assert.equal(req(a).priority, 'P1')
+  assert.match(r.ok('status'), /需求池：已确认还没排版本 1 条/)
+  assert.doesNotMatch(inbox(r), /等你评审/)
+
+  // Into a version: a person's call too. The version may not exist yet; a rejected item has to be re-decided first.
+  r.no(/不是在册成员/, 'req', 'plan', '--req', a, '--version', 'v1.0.0', '--quote', '放 1.0', '--by', 'ai', '--at', '2026-09-03T10:00')
+  r.no(/已拒绝/, 'req', 'plan', '--req', c, '--version', 'v1.0.0', '--quote', '积分放 1.0', '--by', 'xiaolin', '--at', '2026-09-03T10:00')
+  assert.match(r.ok('req', 'plan', '--req', a, '--version', 'v1.0.0', '--quote', '导出放 1.0', '--by', 'xiaolin', '--at', '2026-09-03T10:00'), /还没建/)
+  assert.equal(req(a).status, 'planned'); assert.equal(req(a).versionExists, false)
+  newVersion(r, 'v1.0.0', '2026-09-30T10:00')
+  assert.equal(req(a).versionExists, true)
+
+  // A requirement item can say which backlog line it comes from, but only inside the version that line was put in.
+  r.no(/还没有纳入任何版本/, 'item', 'add', '--version', 'v1.0.0', '--name', '短信提醒', '--priority', 'P1', '--req', b, '--by', 'ai', '--at', '2026-10-01T09:30')
+  const feat1 = r.ok('item', 'add', '--version', 'v1.0.0', '--name', '导出 Excel', '--priority', 'P0', '--req', a, '--by', 'ai', '--at', '2026-10-01T09:30').match(/编号：(\S+?)（/)[1]
+  assert.deepEqual(req(a).items, [feat1])
+  r.ok('item', 'confirm', '--version', 'v1.0.0', '--item', feat1, '--quote', '确认', '--by', 'xiaolin', '--at', '2026-10-01T09:40')
+
+  // Changing one's mind: deferring takes it out of the version, confirming again and planning puts it back.
+  assert.match(r.ok('req', 'decide', '--req', a, '--to', 'deferred', '--reason', '人手不够', '--quote', '导出这版先不做了', '--by', 'xiaolin', '--at', '2026-10-01T11:00'), /已从 v1.0.0 里拿出来/)
+  assert.equal(req(a).status, 'deferred'); assert.equal(req(a).version, null)
+  r.ok('req', 'plan', '--req', a, '--version', 'v1.0.0', '--quote', '还是这版做导出', '--by', 'xiaolin', '--at', '2026-10-01T12:00')
+  assert.equal(req(a).status, 'planned')
+  assert.match(r.ok('req', 'list', '--status', 'planned'), new RegExp(`${a} \\| 已纳入版本 v1.0.0 \\| P1 .*展开为 ${feat1}`))
+  r.no(/状态/, 'req', 'list', '--status', 'nope')
+
+  // An abandoned version gives the item back to the pool; a released one settles it for good.
+  rawVersion(r, 'v1.1.0', '2026-10-02T10:00')
+  r.ok('req', 'decide', '--req', b, '--to', 'confirmed', '--quote', '短信通道谈好了，可以做', '--by', 'xiaolin', '--at', '2026-10-02T11:00')
+  r.ok('req', 'plan', '--req', b, '--version', 'v1.1.0', '--quote', '短信放 1.1', '--by', 'xiaolin', '--at', '2026-10-02T11:10')
+  r.ok('version', 'abandon', '--version', 'v1.1.0', '--reason', '方向调整', '--quote', '1.1 不做了', '--by', 'xiaolin', '--at', '2026-10-02T12:00')
+  assert.equal(req(b).status, 'confirmed'); assert.equal(req(b).version, null)
+  r.no(/已经放弃/, 'req', 'plan', '--req', b, '--version', 'v1.1.0', '--quote', '短信还是放 1.1 吧', '--by', 'xiaolin', '--at', '2026-10-02T13:00')
+
+  // After the requirements stage, putting something into the version is a scope change, and the command says so.
+  const d = add('候补排队')
+  assert.match(r.ok('req', 'plan', '--req', d, '--version', 'v1.0.0', '--quote', '候补排队放 1.0', '--by', 'xiaolin', '--at', '2026-10-03T09:00'), /item add --req/)
+  pass(r, 'v1.0.0', 'requirements', 5)
+  const e = r.ok('req', 'add', '--title', '改期', '--by', 'ai', '--at', '2026-10-06T09:00').match(/编号：(\S+?)（/)[1]
+  assert.match(r.ok('req', 'plan', '--req', e, '--version', 'v1.0.0', '--quote', '改期也放 1.0', '--by', 'xiaolin', '--at', '2026-10-06T10:00'), /范围变更.*change open/)
+
+  // Once the version is out, the line is settled.
+  for (const [st, day] of [['design', 7], ['tech', 8], ['test_design', 9], ['dev', 10], ['test', 11]]) pass(r, 'v1.0.0', st, day)
+  r.ok('deploy', '--env', 'production', '--action', 'deploy', '--versions', 'v1.0.0', '--build', 'b1', '--checked', '页脚显示 b1', '--approved-by', 'xiaolin', '--quote', '上', '--by', 'azhe', '--at', '2026-10-12T21:00')
+  pass(r, 'v1.0.0', 'release', 13)
+  assert.equal(req(a).status, 'released')
+  r.no(/已经随 v1.0.0 上线/, 'req', 'decide', '--req', a, '--to', 'deferred', '--reason', 'x', '--quote', '导出撤掉', '--by', 'xiaolin', '--at', '2026-10-20T10:00')
+})

@@ -87,6 +87,10 @@ export function cockpitData(c) {
     const owner = versions.find((v) => v.id === p.foundIn)?.owners.product
     add(owner ? [owner] : everyone, '等你决定', null, `生产缺陷「${p.title}」还没定怎么处理`, `${p.id}，${p.at.slice(5, 10)} 在 ${p.foundIn} 上发现，AI 建议的严重程度是 ${p.severity}`, `生产缺陷 ${p.id}（${p.title}）还没定怎么处理。把影响范围、你建议的严重程度和三种处理方式各自的代价告诉我，我来定。`)
   }
+  const stamp = (x) => x && { ...x, at: loc(x.at) }
+  const reqs = S.reqs.map((q) => ({ ...q, at: loc(q.at), decision: stamp(q.decision), plan: stamp(q.plan) }))
+  const toReview = reqs.filter((q) => q.status === 'pending'), productPeople = S.members.filter((m) => m.active && m.domains?.includes('product')).map((m) => m.id)
+  if (toReview.length) add(productPeople.length ? productPeople : everyone, '等你评审', null, `需求池有 ${toReview.length} 条想法等评审`, toReview.map((q) => q.title).join('；'), '帮我过一遍需求池里待评审的条目，一条一条给我看：是什么、谁提的、你的建议。做、不做还是推迟，我逐条定。')
   for (const v of live) {
     if (v.waiting) add(v.waiting.to, '等你签收', v.id, `${v.id}「${v.current.name}」做完了，等你签收`, `已等 ${v.waiting.days} 天。${v.waiting.summary}`, `${v.id} 的${v.current.name}我来签收。先把本阶段的摘要和门控核对结果给我看，我看完再决定。`)
     for (const b of v.blocks) add([b.owner], '阻塞中', v.id, `${v.id} 被卡住 ${b.days} 天`, b.text, `${v.id} 现在被这件事卡住：${b.text}。帮我定位原因，先把结论和证据给我看，我确认后再改。`)
@@ -137,7 +141,7 @@ export function cockpitData(c) {
     product: S.project ?? { name: '未初始化', positioning: '' }, members: S.members,
     flows: FLOWS, stageName: STAGE_NAME, settings: { ...S.settings, history: S.settings.history.map((h) => ({ ...h, at: loc(h.at) })) },
     config: S.config.map((x) => ({ ...x, at: loc(x.at) })), modules: S.modules,
-    versions, online, deploys, prods, inbox, recent, metrics,
+    versions, online, deploys, prods, reqs, inbox, recent, metrics,
     problems: c.all.problems, projectConflicts: S.projectConflicts, handbook: hb.entries, faq: hb.faq,
   }
 }

@@ -23,6 +23,7 @@ export const CHANGE_TARGETS = {
   release: '发布流程', 'release-items': '发布关键项', 'test-plan': '测试计划', 'test-cases': '测试用例', 'product-arch': '产品架构基线', 'tech-arch': '技术架构基线',
 }
 export const PROD_STATUS = { undecided: '还没定怎么处理', planned: '待修复', fixing: '修复中', fixed: '已修复', closed: '不修，已关闭' }
+export const REQ_STATUS = { pending: '待评审', confirmed: '已确认', planned: '已纳入版本', released: '已上线', deferred: '已推迟', rejected: '已拒绝' }
 export const PROD_STRATEGY = { hotfix: '立即热修复', maintenance: '纳入维护版本', product: '纳入产品版本' }
 export const DEFECT_FOUND = { self_test: '开发自测', test: '测试', prod_verify: '生产业务验证', acceptance: '生产验收' }
 export const MODES = ['auto', 'review_human', 'human'] // loosest to strictest
@@ -44,7 +45,7 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
   const hours = (a, b) => (Date.parse(b) - Date.parse(a)) / 3600000
   const later = (a, b) => (Date.parse(a) > Date.parse(b) ? a : b), earlier = (a, b) => (Date.parse(a) < Date.parse(b) ? a : b)
 
-  const project = { info: null, members: new Map(), settings: { ...DEFAULT_SETTINGS }, settingHistory: [], config: new Map(), modules: new Map(), deploys: [], prods: new Map(), conflicts: [] }
+  const project = { info: null, members: new Map(), settings: { ...DEFAULT_SETTINGS }, settingHistory: [], config: new Map(), modules: new Map(), deploys: [], prods: new Map(), reqs: new Map(), conflicts: [] }
   const versions = new Map(), signoffs = []
   // Ledger numbers (requirement items, defects) are unique across the whole project, whatever version they sit in.
   const ledger = new Map()
@@ -87,6 +88,20 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
           else if (p.closed) bad(`生产缺陷 ${e.prod} 已经关闭，这条没有生效`)
           else if (e.type === 'prod_close') p.closed = { by: e.by, quote: e.quote, reason: e.reason, at: e.at }
           else { p.severity = e.severity; p.confirmed = true; p.decision = { strategy: e.strategy, target: e.target ?? null, by: e.by, quote: e.quote, at: e.at } }
+          break
+        }
+        // The backlog: one line per idea, across versions. Whether to do it and which version takes it are a person's calls.
+        case 'req_add': if (project.reqs.has(e.req)) bad(`需求池编号 ${e.req} 已经登记过，这条没有生效`); else project.reqs.set(e.req, { id: e.req, title: e.title, desc: e.desc ?? null, from: e.from ?? null, note: e.note ?? null, priority: null, at: e.at, by: e.recorded_by, decision: null, plan: null }); break
+        case 'req_decide': case 'req_plan': {
+          const q = project.reqs.get(e.req)
+          if (!q) bad(`需求池里没有 ${e.req}`)
+          else if (e.type === 'req_plan') q.plan = { version: e.version, by: e.by, quote: e.quote, at: e.at }
+          else {
+            q.decision = { to: e.to, reason: e.reason ?? null, by: e.by, quote: e.quote, at: e.at }
+            if (e.priority) q.priority = e.priority
+            // Saying "not now" or "no" takes it out of whatever version it was put in.
+            if (e.to !== 'confirmed') q.plan = null
+          }
           break
         }
       }
@@ -178,7 +193,7 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
           v.decisions.set(id, { id, question: e.question, text: e.text, quote: e.quote, refersTo: e.refers_to ?? null, docs: e.docs ?? null, by: e.by, at: e.at, replaces: e.replaces ?? null, replacedBy: null })
         } else if (e.type === 'change_open') {
           v.changes.set(id, { id, type: e.change_type, summary: e.summary, reason: e.reason, impact: e.impact, decision: e.decision ?? null, at: e.at, by: e.by, targets: e.affects.map((key) => ({ key, done: null })), closed: null })
-        } else if (e.type === 'item_add') v.items.set(id, { id, module: e.module ?? null, name: e.name, priority: e.priority, source: e.source ?? null, status: 'draft', at: e.at, by: e.recorded_by, confirmed: null, ref: null })
+        } else if (e.type === 'item_add') v.items.set(id, { id, module: e.module ?? null, name: e.name, priority: e.priority, source: e.source ?? null, req: e.req ?? null, status: 'draft', at: e.at, by: e.recorded_by, confirmed: null, ref: null })
         else v.defects.set(id, { id, title: e.title, severity: e.severity, foundIn: e.found_in, module: e.module ?? null, case: e.case ?? null, status: 'open', at: e.at, by: e.recorded_by, assignee: null, verifier: null, build: null, reopened: 0, closedAt: null, waiver: null })
         break
       }
@@ -345,6 +360,14 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
     return { ...p, status, fixVersions: fixers.map((v) => v.id), fixedIn: done?.id ?? null, fixedAt: done?.releasedAt ?? null, days: dayDiff(p.at, end) }
   })
 
+  /* ---------- backlog: the state follows the version an item was put in ---------- */
+  const reqs = [...project.reqs.values()].map((q) => {
+    // The version may not exist yet ("put it in the next one"); an abandoned version gives the item back to the pool.
+    const ver = q.plan && out.find((v) => v.id === q.plan.version), plan = q.plan && ver?.status !== 'abandoned' ? q.plan : null
+    const status = plan ? (ver?.releasedAt ? 'released' : 'planned') : q.decision?.to ?? 'pending'
+    return { ...q, plan, status, version: plan?.version ?? null, versionExists: !!(plan && ver), items: plan && ver ? ver.items.filter((x) => x.req === q.id).map((x) => x.id) : [], days: dayDiff(q.at, now) }
+  })
+
   /* ---------- project-level lists ---------- */
   const type = project.info?.product_type ?? 'new'
   const config = defs.map((d) => {
@@ -362,7 +385,7 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
     modules: [...project.modules.values()].map((m) => ({ id: m.module, status: m.status, by: m.by, at: m.at, quote: m.quote ?? null })),
     versions: out,
     online: { running, lastReleased: rel ? { version: rel.id, at: rel.releasedAt } : null, deployedNotReleased },
-    deploys: project.deploys.map(({ scope, src, ...d }) => d), prods,
+    deploys: project.deploys.map(({ scope, src, ...d }) => d), prods, reqs,
     signoffs: signoffs.map((s) => ({ id: s.e.id, at: s.e.at, version: s.version, stage: s.e.stage, by: s.e.signoff.by, mode: s.e.signoff.mode, quote: s.e.signoff.quote ?? s.e.signoff.summary ?? null, recordedBy: s.e.recorded_by, waitHours: s.waitHours })),
     projectConflicts: project.conflicts.map((c) => ({ id: c.e.id, type: c.e.type, at: c.e.at, why: c.why })),
   }
