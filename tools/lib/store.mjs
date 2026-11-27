@@ -154,11 +154,36 @@ export function profilePaths(root) {
   if (common && common.endsWith('.git')) { const main = join(common, '..', 'profile.md'); if (!paths.includes(main)) paths.push(main) }
   return paths
 }
+export const PROFILE_SECTIONS = [
+  ['怎么跟我说话', '如：先给结论；技术细节少讲；术语保留英文'],
+  ['本机环境', '如：工程仓库放在哪个目录、用什么包管理器、哪些命令在这台电脑上跑不了'],
+  ['我的额外要求', '只能比面板规则更严，如：每次提交前先给我看改动'],
+  ['AI 的观察', 'AI 在协作中留意到的习惯；写之前会先告诉你'],
+  ['笔记', '随手记'],
+]
+export const profileTemplate = () => `# 个人档案
+
+> 这个文件只在本机，不入库，别人看不到。第一行说明这台电脑上操作面板的是哪位成员，由 whoami --set 维护；其余内容自己写，或让 AI 代写。
+> 这里只写个人习惯和比面板更严的要求。放宽面板规则、改变谁能决定什么的内容不生效。
+${PROFILE_SECTIONS.map(([h, hint]) => `\n## ${h}\n<!-- ${hint} -->\n`).join('')}`
+// What the owner actually wrote: sections that have content, without the template's hints.
+function profileNotes(text) {
+  const out = []; let head = null
+  for (const raw of text.replace(/<!--[\s\S]*?-->/g, '').split('\n')) {
+    const l = raw.trimEnd()
+    if (/^##\s/.test(l)) { head = l.replace(/^##\s+/, ''); continue }
+    if (!l.trim() || /^(#|>|member:)/.test(l)) continue
+    if (head !== null) { out.push(`【${head}】`); head = null }
+    out.push(l)
+  }
+  return out
+}
 export function readProfile(root) {
   for (const file of profilePaths(root)) {
     if (!existsSync(file)) continue
-    const member = readFileSync(file, 'utf8').split('\n').slice(0, 20).map((l) => l.match(/^member:\s*([a-z0-9_-]+)\s*$/)?.[1]).find(Boolean)
-    if (member) return { member, file }
+    const text = readFileSync(file, 'utf8')
+    const member = text.split('\n').slice(0, 20).map((l) => l.match(/^member:\s*([a-z0-9_-]+)\s*$/)?.[1]).find(Boolean)
+    if (member) return { member, file, notes: profileNotes(text) }
   }
   return null
 }

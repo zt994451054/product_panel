@@ -6,7 +6,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { git, isoIn, profilePaths, readAll, readDefs, readProfile, writeEvent } from './lib/store.mjs'
+import { git, isoIn, profilePaths, profileTemplate, readAll, readDefs, readProfile, writeEvent } from './lib/store.mjs'
 import { renderCockpit } from './lib/cockpit.mjs'
 import { CASE_STATUS, CASE_TYPE, CHANGE_IMPACT, CHANGE_TARGETS, CHANGE_TYPE, CONFIG_STATUS, DEFECT_FOUND, DEFECT_NEXT, DEFECT_STATUS, FIXED_HUMAN, FLOWS, ITEM_STATUS, MODES, STAGES, STAGE_NAME, dayIn, derive } from './lib/derive.mjs'
 
@@ -537,9 +537,10 @@ const commands = {
     if (typeof f.set === 'string') {
       const id = member(c, f.set, '成员')
       const file = profilePaths(c.root)[0], old = existsSync(file) ? readFileSync(file, 'utf8') : ''
-      const text = /^member:.*$/m.test(old) ? old.replace(/^member:.*$/m, `member: ${id}`) : `member: ${id}\n\n# 个人档案\n\n这个文件只在本机，不入库。第一行说明这台电脑上操作面板的是哪位成员。\n${old ? '\n' + old : ''}`
+      // An existing file keeps everything its owner wrote; only the first line changes.
+      const text = /^member:.*$/m.test(old) ? old.replace(/^member:.*$/m, `member: ${id}`) : `member: ${id}\n\n${old.trim() ? old : profileTemplate()}`
       writeFileSync(file, text)
-      return `已记下：当前操作者是 ${c.state.members.find((m) => m.id === id).name}（${id}）。保存在 ${file}，只在本机，不入库。`
+      return `已记下：当前操作者是 ${c.state.members.find((m) => m.id === id).name}（${id}）。保存在 ${file}，只在本机，不入库。\n这份个人档案还可以写：怎么跟他说话、本机环境、比面板更严的个人要求。他提到这类习惯时，告诉他一声再替他记进去。`
     }
     if (c.me) return `当前操作者：${c.state.members.find((m) => m.id === c.me).name}（${c.me}），来自 ${c.profile.file}`
     return c.profile ? `个人档案里写的成员「${c.profile.member}」不是在册成员。用 whoami --set <成员标识> 改正。在册成员：${c.state.members.map((m) => m.id).join('、') || '（还没有）'}` : `还不知道当前操作者是谁。问使用者「你是哪位成员」，然后运行 whoami --set <成员标识>。在册成员：${c.state.members.map((m) => m.id).join('、') || '（还没有）'}`
@@ -606,6 +607,8 @@ function statusText(c, only) {
   if (c.all.problems.length) lines.push(`⚠ 有 ${c.all.problems.length} 个事件文件损坏，没有生效：`, ...c.all.problems.map((p) => `  - ${p.where}：${p.why}`))
   if (!s.initialized) { lines.push('【项目未初始化】还没有初始化记录。只能做初始化相关的工作。', '下一步：node tools/panel.mjs init --name <产品名> --type new|legacy --by <你的标识>'); return lines.join('\n') }
   lines.push(c.me ? `当前操作者：${nm(c.me)}（${c.me}）· ${familiarText(s, c.me)}` : '当前操作者：未识别。需要人做决定时先问「你是哪位成员」，再运行 whoami --set <成员标识>')
+  // The personal profile never enters the repository or the cockpit; it only reaches the agent working on this machine.
+  if (c.me && c.profile.notes.length) lines.push(`${nm(c.me)} 的个人档案（只在本机；只调整怎么和他协作，放宽面板规则或改变谁能决定的内容不算数）：`, ...c.profile.notes.slice(0, 30).map((l) => '  ' + l), ...(c.profile.notes.length > 30 ? [`  …还有 ${c.profile.notes.length - 30} 行，见 ${c.profile.file}`] : []))
   lines.push(`【项目】${s.project.name}（${s.project.type === 'new' ? '新产品' : '存量产品'}）· ${s.project.positioning}`)
   const r = s.online.running
   lines.push(`线上在跑：${r ? `${r.version ?? '没有版本'}${r.build ? ' ' + r.build : ''}（${md(r.since)} ${r.how === 'rollback' ? '从 ' + r.from.join('、') + ' 回滚' : r.how === 'baseline' ? '登记，接入面板前已在线上' : r.how === 'exception' ? '例外上线，没走完门控，待补齐' : '部署'}${r.how !== 'baseline' && !r.checked ? '，⚠ 线上版本标识还没核对' : ''}）` : '还没有生产部署记录'} · 最后发布：${s.online.lastReleased ? `${s.online.lastReleased.version}（${md(s.online.lastReleased.at)}）` : '无'}`)
@@ -672,6 +675,7 @@ const HELP = `用法：node tools/panel.mjs <命令> [--参数 值 ...]
   config set --item --status todo|skipped|draft|confirmed|na [--quote --note --owner --due] --by
       （confirmed 必须带 --quote 且 --by 是成员；skipped、na 必须带 --note；配置项标识见 state/defs/config-items.json）
   whoami [--set 成员标识]            查看或记下这台电脑上的当前操作者（保存在不入库的 profile.md）
+      （profile.md 里还可以写这位成员的沟通习惯、本机环境、更严的个人要求，status 会显示）
   module set --module i18n|planning|smoke --status on|off|declined --quote --by
   deploy --env dev|test|staging|production --action deploy|rollback|exception|baseline|verify --versions a,b [--build --checked --target-version --target-build --approved-by --quote --ref --note] --by
       （生产环境的 deploy、rollback 必须带 --approved-by 和 --quote；exception 不知道谁批准的可以不带，baseline 不需要；回滚写 --target-version，首次上线回滚没有上一个版本时不写）

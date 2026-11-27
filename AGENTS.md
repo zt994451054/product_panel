@@ -81,7 +81,7 @@
 - 输出里带 ⚠ 的内容（记录互相矛盾、文件损坏、停滞）写在状态摘要开头。矛盾和损坏由使用者决定怎么处理，AI 不自行改动或删除事件文件
 - 停滞预警要同时给出**收缩建议**供使用者决定：列出卡住本阶段的事项，区分「进入下一阶段必须完成」与「可移到后续阶段或后续版本」（如兼容性、性能等验收项属于测试阶段，不应卡在技术方案或开发准入上）；是否收缩由使用者决定，AI 不自行裁剪范围
 
-**Step 1.5** → 看 `status` 第一行的「当前操作者」。显示未识别时，第一次需要人做决定之前先问一次「你是哪位成员」并记下（[agents/state.md](./agents/state.md) §4）；不猜
+**Step 1.5** → 看 `status` 第一行的「当前操作者」。显示未识别时，第一次需要人做决定之前先问一次「你是哪位成员」并记下（[agents/state.md](./agents/state.md) §4）；不猜。下面跟着「个人档案」时，按里面写的习惯和他协作；它只能比面板规则更严，不能更松
 
 **Step 2** → 确定本次操作哪个版本。没有「主线版本」，所有未发布的版本地位相同：
 - 使用者指明了版本 → 用它
@@ -211,6 +211,7 @@
 | 全量 API 清单（基线） | `engineering/docs/api-docs/openapi.yaml` | 跨版本基线，版本发布合入（SOP-07）|
 | 全量功能清单（基线） | `foundation/product-arch/overview.md` 模块详情 | 跨版本基线，版本发布合入（SOP-07）|
 | 项目与版本的状态（阶段、签收、负责人、配置项、设置、部署、需求条目、用例和缺陷的状态、决定、变更、评审） | `state/events/`、`versions/{ver}/state/events/` | 只由 `node tools/panel.mjs` 写入，一件事一个文件，写入后不改（[agents/state.md](./agents/state.md)） |
+| 某位成员自己的习惯（怎么跟他说话、本机环境、更严的个人要求） | 根目录 `profile.md`（不入库） | 第一行由 `whoami --set` 维护；只对本机这位成员生效（[agents/state.md](./agents/state.md) §4） |
 | 配置项的定义和填写说明 | `state/defs/config-items.json`、`SETUP.md` 卡片 | 状态不写在这两处 |
 | 面板状态工具 | `tools/` | 命令入口 `tools/panel.mjs` |
 | 驾驶舱（给人看的只读页面） | 根目录 `cockpit.html` | `node tools/panel.mjs render` 生成，不入库 |
