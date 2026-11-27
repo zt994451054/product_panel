@@ -72,6 +72,8 @@ function pass(r, v, stage, d, signer = 'xiaolin') {
   if (todo.length) r.ok('case', 'result', '--version', v, '--case', todo.join(','), '--result', 'pass', '--actual', '接口返回 200', '--by', 'ai', '--at', at('10'))
   r.ok('stage', 'check', '--version', v, '--stage', stage, '--check', '条件|ok|依据|manual', '--by', 'ai', '--at', at('15'))
   r.ok('stage', 'request', '--version', v, '--stage', stage, '--to', signer, '--summary', '摘要', '--by', 'ai', '--at', at('16'))
+  // The summary went to one person; another owner signing has not been shown it.
+  if (stage === 'requirements' && signer === 'xiaolin') r.no(/签收请求是发给 xiaolin 的，不是 azhe.*stage request --to azhe/, 'stage', 'complete', '--version', v, '--stage', stage, '--signer', 'azhe', '--quote', '可以', '--by', 'ai', '--at', at('17'))
   r.ok('stage', 'complete', '--version', v, '--stage', stage, '--signer', signer, '--quote', '可以', '--by', 'ai', '--at', at('17'))
 }
 
@@ -451,10 +453,12 @@ test('rolling back a first release leaves production without a version', () => {
   dep('2026-10-06T08:00', '--action', 'rollback', '--ref', 'BUG-005')
   assert.equal(r.state().online.running.version, null)
   // A release recorded after the fact needs no approver and is shown for what it is.
-  r.ok('deploy', '--env', 'production', '--action', 'exception', '--versions', 'v1.0.0', '--by', 'ai', '--at', '2026-10-07T08:00')
+  assert.doesNotMatch(r.ok('deploy', '--env', 'production', '--action', 'exception', '--versions', 'v1.0.0', '--by', 'ai', '--at', '2026-10-07T08:00'), /发生时间记的是现在/)
   assert.match(r.ok('status'), /线上在跑：v1\.0\.0（10-07 例外上线，没走完门控，待补齐，⚠ 线上版本标识还没核对）/)
   r.ok('deploy', '--env', 'production', '--action', 'rollback', '--versions', 'v1.0.0', '--approved-by', 'xiaolin', '--quote', '好', '--by', 'azhe', '--at', '2026-10-08T08:00')
   assert.match(r.ok('status'), /线上在跑：没有版本（10-08 从 v1\.0\.0 回滚，⚠ 线上版本标识还没核对）/)
+  // Without a time the record says "now", which is wrong for something done earlier outside the panel.
+  assert.match(r.ok('deploy', '--env', 'production', '--action', 'exception', '--versions', 'v1.0.0', '--by', 'ai'), /发生时间记的是现在。这是事后补记的话/)
   r.ok('render')
 })
 

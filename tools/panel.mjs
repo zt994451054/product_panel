@@ -318,6 +318,8 @@ const commands = {
     const signer = member(c, need(f, 'signer', '签收人'), '签收人')
     if (!Object.values(v.owners).includes(signer)) fail(`签收人必须是 ${v.id} 登记的负责人之一`)
     if (stage === 'release' && signer !== v.owners.product) fail('发布完成的交付确认只能由产品负责人签收')
+    // The request names who was shown the summary; someone else signing means nobody showed it to them.
+    if (!v.waiting.to.includes(signer)) fail(`这次签收请求是发给 ${v.waiting.to.join('、')} 的，不是 ${signer}。换人签收的话，先把本阶段摘要和门控核对结果给他看，再用 stage request --to ${signer} 记一次`)
     Object.assign(signoff, { by: signer, quote: need(f, 'quote', '签收人的原话') })
     if (stage === 'release') {
       if (!v.deployedToProduction) fail('还没有本版本部署到生产的记录。部署后先用 deploy 记录（没走完门控就上线的用 --action exception），再签收发布')
@@ -350,7 +352,9 @@ const commands = {
     // An exception release is recorded after the fact, often without knowing who approved it: the approver is optional there.
     if (env === 'production' && ['deploy', 'rollback'].includes(action) || f['approved-by']) e.approved = { by: member(c, need(f, 'approved-by', '谁批准的'), '批准人'), quote: need(f, 'quote', '批准人的原话') }
     const unchecked = env === 'production' && action !== 'baseline' && !f.checked
-    return commit(c, 'project', e, f) + (unchecked ? '\n线上版本标识还没核对：只知道「说是部署了」，不知道线上实际在跑哪个构建。拿到线上实际的版本标识后运行 deploy --env production --action verify --versions … --checked "怎么核对的、读到的标识"；在那之前状态里会一直提示。' : '')
+    // Recorded without a time, the event says "now"; for something done earlier outside the panel that bends the timeline.
+    const late = !f.at && env === 'production' && action !== 'baseline' ? '\n发生时间记的是现在。这是事后补记的话，作废这条（event void）后带 --at 写实际发生的时间重记；实际时间不知道就问使用者。' : ''
+    return commit(c, 'project', e, f) + late + (unchecked ? '\n线上版本标识还没核对：只知道「说是部署了」，不知道线上实际在跑哪个构建。拿到线上实际的版本标识后运行 deploy --env production --action verify --versions … --checked "怎么核对的、读到的标识"；在那之前状态里会一直提示。' : '')
   },
   'item add'(c, f) {
     const v = versionOf(c, f), id = nextId(c, 'FEAT')
