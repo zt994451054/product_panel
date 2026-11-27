@@ -13,8 +13,8 @@ export const ITEM_STATUS = { draft: '草稿', confirmed: '已确认', changed: '
 export const DEFECT_STATUS = { open: '待修复', fixing: '修复中', fixed: '已修复待复测', verifying: '待验收', closed: '已关闭', waived: '已豁免' }
 // Which status a defect may move to from each status. Reopening always goes back to "open".
 export const DEFECT_NEXT = { open: ['fixing', 'fixed'], fixing: ['fixed', 'open'], fixed: ['verifying', 'open'], verifying: ['closed', 'open'], closed: ['open'], waived: ['open'] }
-export const CASE_STATUS = { pending: '未执行', pass: '通过', fail: '失败', blocked: '阻塞', regress: '需回归', waived: '已豁免' }
-export const CASE_TYPE = { ui: 'UI交互', ui_restore: 'UI还原', backend: '后端', api: '接口', e2e: 'E2E', manual: '手工' }
+export const CASE_STATUS = { pending: '未执行', pass: '通过', fail: '失败', blocked: '阻塞', regress: '需回归', waived: '已豁免', accepted: '已验收' }
+export const CASE_TYPE = { ui: 'UI交互', ui_restore: 'UI还原', backend: '后端', api: '接口', e2e: 'E2E', manual: '手工', acceptance: '生产验收' }
 export const CHANGE_TYPE = { requirement: '需求变更', design: '设计调整', tech: '技术方案变更', testing: '测试调整', scope_cut: '范围裁剪' }
 export const CHANGE_IMPACT = { none: '不变', expand: '扩大', shrink: '缩小' }
 // The documents a change may touch. A change is finished only when every one it names has been handled.
@@ -99,7 +99,7 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
     const isStage = ['stage_enter', 'stage_complete', 'stage_rollback', 'gate_check', 'signoff_request', 'onboard'].includes(e.type)
     if (isStage && v.abandoned) { bad('版本已放弃，不能再推进阶段'); continue }
     if (isStage && paused(v)) { bad('版本挂起中，恢复后才能推进阶段'); continue }
-    if (v.stages.release.signoff && ['hold', 'abandon', 'replan', 'onboard', 'stage_rollback', 'item_add', 'item_status', 'defect_open', 'defect_status', 'defect_waive', 'decision_add', 'change_open', 'change_affect', 'change_handle', 'change_close', 'case_add', 'case_result', 'case_regress', 'case_waive', 'review_add', 'review_resolve'].includes(e.type)) { bad('版本已经发布，不能再挂起、放弃、改期、回退，也不能再改它的需求条目、用例和缺陷、再登记决定、变更和评审。线上有问题按生产缺陷处理，要修就开热修复版本'); continue }
+    if (v.stages.release.signoff && ['hold', 'abandon', 'replan', 'onboard', 'stage_rollback', 'item_add', 'item_status', 'defect_open', 'defect_status', 'defect_waive', 'decision_add', 'change_open', 'change_affect', 'change_handle', 'change_close', 'case_add', 'case_result', 'case_regress', 'case_waive', 'case_accept', 'review_add', 'review_resolve'].includes(e.type)) { bad('版本已经发布，不能再挂起、放弃、改期、回退，也不能再改它的需求条目、用例和缺陷、再登记决定、变更和评审。线上有问题按生产缺陷处理，要修就开热修复版本'); continue }
     const flow = FLOWS[v.flow]
 
     switch (e.type) {
@@ -118,7 +118,9 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
         v.stages[e.stage].intervals.push({ from: e.at, to: null }); v.open = e.stage
         // A pass from before testing started (a developer's self-test, or a run before the version went back to
         // development) was not on the build under test.
-        if (e.stage === 'test') for (const c of v.cases.values()) if (c.status === 'pass') { c.status = 'regress'; c.why = '进入测试阶段前的结果，要在被测构建上重新执行' }
+        // What was accepted on the previous release was not this one: a version that comes back to release is accepted again.
+        if (e.stage === 'release') for (const c of v.cases.values()) if (c.type === 'acceptance' && ['pass', 'accepted'].includes(c.status)) { c.status = 'regress'; c.why = '重新发布了，要在新的线上版本上重新验收'; c.accepted = null }
+        if (e.stage === 'test') for (const c of v.cases.values()) if (c.status === 'pass' && c.type !== 'acceptance') { c.status = 'regress'; c.why = '进入测试阶段前的结果，要在被测构建上重新执行' }
         break
       }
       case 'gate_check': if (e.stage !== v.open) { bad(`「${STAGE_NAME[e.stage] ?? e.stage}」不在进行中，这次门控核对没有生效`); continue } v.checks.push(e); break
@@ -154,7 +156,7 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
         if (ledger.has(id)) { bad(`编号 ${id} 已经被占用（${ledger.get(id)} 里先登记的那条生效）。这条后登记的没有生效：作废它再重新登记，会拿到新编号`); continue }
         ledger.set(id, v.id)
         if (e.type === 'review_add') v.reviews.set(id, { id, stage: e.stage, perspective: e.perspective, reviewer: e.reviewer, verdict: e.verdict, summary: e.summary ?? null, findings: (e.findings ?? []).map((text, i) => ({ n: i + 1, text, resolved: null })), quote: e.quote ?? null, relayedBy: e.relayed_by ?? null, at: e.at, by: e.by })
-        else if (e.type === 'case_add') v.cases.set(id, { id, title: e.title, priority: e.priority, type: e.case_type, module: e.module ?? null, items: e.items ?? [], status: 'pending', at: e.at, by: e.by, runs: [], defect: null, why: null, waiver: null })
+        else if (e.type === 'case_add') v.cases.set(id, { id, title: e.title, priority: e.priority, type: e.case_type, module: e.module ?? null, items: e.items ?? [], sources: e.sources ?? [], status: 'pending', at: e.at, by: e.by, runs: [], defect: null, why: null, waiver: null, accepted: null })
         else if (e.type === 'decision_add') {
           // A decision that overrides an earlier one retires it; the old one stays in the record, marked as replaced.
           const old = e.replaces ? v.decisions.get(e.replaces) : null
@@ -210,13 +212,20 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
         }
         break
       }
-      case 'case_result': case 'case_regress': case 'case_waive': {
+      case 'case_result': case 'case_regress': case 'case_waive': case 'case_accept': {
         const ids = e.cases ?? [e.tc], miss = ids.filter((id) => !v.cases.has(id))
         if (miss.length) { bad(`用例 ${miss.join('、')} 不存在`); continue }
         for (const id of ids) {
           const c = v.cases.get(id)
-          if (e.type === 'case_result') { c.runs.push({ at: e.at, by: e.by, result: e.result, build: e.build ?? null, actual: e.actual, defect: e.defect ?? null, quote: e.quote ?? null }); c.status = e.result; c.defect = e.defect ?? (e.result === 'pass' ? null : c.defect); c.why = e.result === 'blocked' ? e.actual : null; c.waiver = null }
-          else if (e.type === 'case_regress') { c.status = 'regress'; c.why = e.reason; c.waiver = null }
+          if (e.type === 'case_result') { c.runs.push({ at: e.at, by: e.by, result: e.result, build: e.build ?? null, actual: e.actual, defect: e.defect ?? null, quote: e.quote ?? null }); c.status = e.result; c.defect = e.defect ?? (e.result === 'pass' ? null : c.defect); c.why = e.result === 'blocked' ? e.actual : null; c.waiver = null; c.accepted = null }
+          else if (e.type === 'case_regress') { c.status = 'regress'; c.why = e.reason; c.waiver = null; c.accepted = null }
+          else if (e.type === 'case_accept') {
+            // Acceptance is a person's judgement on a case that ran in production: either a recorded pass, or what that person saw.
+            if (c.type !== 'acceptance') { bad(`${id} 不是生产验收用例，不能记验收`); continue }
+            if (c.status !== 'pass' && !e.actual) { bad(`${id} 还没有通过的执行记录，不能记验收`); continue }
+            if (e.actual) c.runs.push({ at: e.at, by: e.by, result: 'pass', build: e.build ?? null, actual: e.actual, defect: null, quote: e.quote })
+            c.status = 'accepted'; c.accepted = { by: e.by, quote: e.quote, at: e.at }; c.why = null; c.waiver = null; c.defect = null
+          }
           else { c.status = 'waived'; c.waiver = { by: e.by, quote: e.quote, scope: e.waive_scope, until: e.until ?? null, at: e.at }; c.why = null }
         }
         break

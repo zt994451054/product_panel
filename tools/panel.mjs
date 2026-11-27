@@ -82,7 +82,9 @@ const ASSENT = ['可以', '可', '好', '好的', '行', '同意', '没问题', 
 const bare = (q) => { let t = String(q).replace(/[\s，。！？!?,.、~～「」“”"']/g, ''); while (/[吧了啊呀哦呢嘛]$/.test(t)) t = t.slice(0, -1); return t }
 const casesOf = (v, raw) => { const ids = list(raw); if (!ids.length) fail('缺少 --case（用例编号，多条用逗号分隔）'); const miss = ids.filter((id) => !v.cases.some((x) => x.id === id)); if (miss.length) fail(`${v.id} 没有用例 ${miss.join('、')}。先用 case add 登记。已有：${v.cases.map((x) => x.id).join('、') || '（还没有）'}`); return ids }
 // A case only counts while something it tests is still in the version.
-const liveCases = (v) => v.cases.filter((x) => !x.items.length || x.items.some((id) => v.items.find((it) => it.id === id)?.status !== 'dropped'))
+// Acceptance cases run in production during release; the test gates never count them.
+const acCases = (v) => v.cases.filter((x) => x.type === 'acceptance')
+const liveCases = (v) => v.cases.filter((x) => x.type !== 'acceptance').filter((x) => !x.items.length || x.items.some((id) => v.items.find((it) => it.id === id)?.status !== 'dropped'))
 const caseCount = (cs) => Object.keys(CASE_STATUS).filter((s) => cs.some((x) => x.status === s)).map((s) => `${CASE_STATUS[s]} ${cs.filter((x) => x.status === s).length}`).join('、')
 /**
  * Where the independent review of a stage stands. Only reviews made since the stage was (re)entered count, and per
@@ -108,7 +110,7 @@ function autoChecks(v, stage, online) {
     const live = v.items.filter((x) => x.status !== 'dropped'), bare = live.filter((x) => !v.cases.some((t) => t.items.includes(x.id)))
     const rv = reviewState(v, stage)
     out.push({ text: '用例经过独立评审，结论通过，意见都已处理', ok: rv.ok, evidence: rv.ok ? rv.text : rv.why })
-    out.push({ text: '用例已登记，每条需求条目都有对应的用例', ok: v.cases.length > 0 && !bare.length, evidence: !v.cases.length ? '还没有登记用例（case add）' : bare.length ? `还没有用例的条目：${bare.map((x) => `${x.id} ${x.name}`).join('、')}（case add --items）` : `${live.length} 条需求条目，${liveCases(v).length} 条用例` })
+    out.push({ text: '用例已登记，每条需求条目都有对应的用例', ok: liveCases(v).length > 0 && !bare.length, evidence: !liveCases(v).length ? '还没有登记用例（case add）' : bare.length ? `还没有用例的条目：${bare.map((x) => `${x.id} ${x.name}`).join('、')}（case add --items）` : `${live.length} 条需求条目，${liveCases(v).length} 条用例` })
   }
   if (stage === 'dev') {
     // Self-test is a recorded run, not a claim: every P0 case has to have passed once on the developer's build.
@@ -126,6 +128,8 @@ function autoChecks(v, stage, online) {
   if (stage === 'release') {
     // The tool already knows whether anyone looked at what is running in production; nobody gets to vouch for it by word.
     const r = online.running, mine = r && r.how !== 'rollback' && r.version === v.id
+    const ac = acCases(v), left = ac.filter((x) => !['accepted', 'waived'].includes(x.status))
+    out.push({ text: '生产验收用例全部已由人验收或豁免', ok: ac.length > 0 && !left.length, evidence: !ac.length ? '还没有登记生产验收用例（case add --type acceptance）' : left.length ? `还没验收：${left.map((x) => `${x.id}（${x.status === 'pass' ? '执行通过，等人验收' : CASE_STATUS[x.status]}）`).join('、')}` : `共 ${ac.length} 条：${caseCount(ac)}` })
     out.push({ text: '线上版本标识已核对', ok: !!(mine && r.checked), evidence: !mine ? `线上在跑的不是 ${v.id} 的部署` : r.checked ? `核对记录：${r.checked}` : '还没核对：拿到线上实际的版本标识后运行 deploy --env production --action verify --checked …' })
   }
   return out.map((x, i) => ({ id: `${stage}.auto${i + 1}`, ...x, source: 'script' }))
@@ -471,6 +475,15 @@ const commands = {
   },
   'case add'(c, f) {
     const v = versionOf(c, f), items = list(f.items), miss = items.filter((id) => !v.items.some((x) => x.id === id))
+    if (f.type === 'acceptance') {
+      // An acceptance case is distilled from what the version already recorded, so it names where it came from.
+      const sources = list(f.source), known = [...v.cases.filter((x) => x.type !== 'acceptance'), ...v.defects, ...v.changes].map((x) => x.id), bad = sources.filter((id) => !known.includes(id))
+      if (!sources.length) fail('缺少 --source：这条验收用例来自哪些已登记的测试用例、缺陷或变更（编号，多个用逗号分隔）')
+      if (bad.length) fail(`${v.id} 没有登记 ${bad.join('、')}。--source 只写本版本已登记的测试用例、缺陷或变更的编号`)
+      if (items.length) fail('生产验收用例不写 --items，用 --source 写来源')
+      const id = nextId(c, 'AC')
+      return commit(c, v.id, { type: 'case_add', tc: id, title: need(f, 'title', '用例标题，一句话'), priority: oneOf(f.priority, ['P0', 'P1'], '优先级 --priority'), case_type: 'acceptance', items: [], sources, ...pick(f, ['module', 'note']) }, f) + `\n编号：${id}（未执行）。在 acceptance.md 里用这个编号写步骤、预期结果和整体验证点；验收范围要产品负责人确认后才开始执行。`
+    }
     if (miss.length) fail(`${v.id} 没有需求条目 ${miss.join('、')}。已有：${v.items.map((x) => x.id).join('、') || '（还没有）'}`)
     const draft = items.filter((id) => v.items.find((x) => x.id === id).status === 'draft')
     if (draft.length) fail(`需求条目 ${draft.join('、')} 还是草稿，使用者确认后才能为它写用例（item confirm）`)
@@ -482,22 +495,34 @@ const commands = {
     const v = versionOf(c, f), ids = casesOf(v, f.case), result = oneOf(f.result, ['pass', 'fail', 'blocked'], '执行结果 --result')
     const e = { type: 'case_result', cases: ids, result, actual: need(f, 'actual', '实际看到了什么：运行的命令和输出、页面上的表现、截图地址。没有实际执行就不记'), ...pick(f, ['build', 'defect', 'quote']) }
     if (result !== 'pass' && ids.length > 1) fail('失败和阻塞要一条一条记：每条的实际结果不一样')
+    const ac = ids.filter((id) => v.cases.find((x) => x.id === id).type === 'acceptance')
+    if (ac.length && v.current?.stage !== 'release') fail(`${ac.join('、')} 是生产验收用例，版本进入「发布」阶段、部署到生产之后才执行`)
     if (f.defect && !v.defects.some((d) => d.id === f.defect)) fail(`${v.id} 没有缺陷 ${f.defect}。先记这条用例失败，再用 defect open --case ${ids[0]} 登记缺陷`)
     // A result taken on someone's word carries that person's own sentence about this very case.
     if (f.quote && ids.length > 1) fail('按人说的话记结果时一次只记一条用例：一句话只对应一条。「都过了」不算逐条通过，请他逐条说')
     const out = commit(c, v.id, e, f, { byMember: !!f.quote })
-    return out + (result === 'fail' && !f.defect ? `\n下一步：用 defect open --case ${ids[0]} 登记缺陷。` : '')
+    return out + (result === 'fail' && !f.defect ? `\n下一步：用 defect open --case ${ids[0]} 登记缺陷${ac.length ? '（--found-in acceptance）' : ''}。` : '') + (result === 'pass' && ac.length ? `\n${ac.join('、')} 执行通过，还要人验收：把实际结果给验收人看，他点名这条说通过后运行 case accept。` : '')
   },
   'case regress'(c, f) { const v = versionOf(c, f); return commit(c, v.id, { type: 'case_regress', cases: casesOf(v, f.case), reason: need(f, 'reason', '为什么要重新执行') }, f) },
   'case waive'(c, f) {
     const v = versionOf(c, f), ids = casesOf(v, f.case)
     if (ids.length > 1) fail('豁免要逐条：一次只豁免一条用例，各用各的原话')
+    if (v.cases.find((x) => x.id === ids[0]).type === 'acceptance' && (f.by === 'me' ? c.me : f.by) !== v.owners.product) fail('生产验收用例只能由产品负责人豁免')
     return commit(c, v.id, { type: 'case_waive', tc: ids[0], waive_scope: need(f, 'scope', '豁免范围：为什么这条可以不通过就往下走、只在什么条件下成立'), quote: need(f, 'quote', '豁免人的原话'), ...pick(f, ['until', 'decision']) }, f, { byMember: true })
+  },
+  'case accept'(c, f) {
+    const v = versionOf(c, f), ids = casesOf(v, f.case)
+    if (ids.length > 1) fail('验收要逐条：一次只记一条，各用各的原话。「都过了」不算逐条通过，请他逐条说')
+    const x = v.cases.find((t) => t.id === ids[0])
+    if (x.type !== 'acceptance') fail(`${x.id} 不是生产验收用例。测试用例的结果用 case result 记`)
+    if (v.current?.stage !== 'release') fail('版本进入「发布」阶段、部署到生产之后才能验收')
+    if (x.status !== 'pass' && !f.actual) fail(`${x.id} 现在是「${CASE_STATUS[x.status]}」，没有通过的执行记录。先执行并用 case result 记下；验收人是自己在生产上操作的，带 --actual 写他说自己看到了什么`)
+    return commit(c, v.id, { type: 'case_accept', tc: x.id, quote: need(f, 'quote', '验收人针对这条用例的原话'), ...pick(f, ['actual', 'build']) }, f, { byMember: true })
   },
   'case list'(c, f) {
     const v = versionOf(c, f), cs = f.status ? v.cases.filter((x) => x.status === oneOf(f.status, Object.keys(CASE_STATUS), '状态 --status')) : v.cases
     if (!v.cases.length) return `${v.id} 还没有登记用例。`
-    return `共 ${v.cases.length} 条：${caseCount(v.cases)}\n` + cs.map((x) => { const r = x.runs.at(-1); return `${x.id} | ${x.priority} | ${CASE_TYPE[x.type]} | ${CASE_STATUS[x.status]}${x.why ? '（' + x.why + '）' : ''}${x.waiver ? '（' + x.waiver.scope + '）' : ''} | ${x.items.join('、') || '不对应需求条目'} | 执行 ${x.runs.length} 次${r ? '，最近 ' + r.at.slice(0, 10) + (r.build ? ' 构建 ' + r.build : '') : ''}${x.defect ? '，缺陷 ' + x.defect : ''} | ${x.title}` }).join('\n')
+    return `共 ${v.cases.length} 条：${caseCount(v.cases)}\n` + cs.map((x) => { const r = x.runs.at(-1); return `${x.id} | ${x.priority} | ${CASE_TYPE[x.type]} | ${CASE_STATUS[x.status]}${x.why ? '（' + x.why + '）' : ''}${x.waiver ? '（' + x.waiver.scope + '）' : ''} | ${x.type === 'acceptance' ? '来源 ' + x.sources.join('、') : x.items.join('、') || '不对应需求条目'} | 执行 ${x.runs.length} 次${r ? '，最近 ' + r.at.slice(0, 10) + (r.build ? ' 构建 ' + r.build : '') : ''}${x.defect ? '，缺陷 ' + x.defect : ''}${x.accepted ? `，${c.state.members.find((m) => m.id === x.accepted.by)?.name ?? x.accepted.by} 验收「${x.accepted.quote}」` : ''} | ${x.title}` }).join('\n')
   },
   'downstream-check'(c, f) {
     const v = versionOf(c, f), target = need(f, 'target', '被确认的在途版本')
@@ -641,7 +666,8 @@ function statusText(c, only) {
     if (v.waiting) lines.push(`  等签收：已请 ${v.waiting.to.map(nm).join('、')} 签收，等了 ${v.waiting.days} 天`)
     if (v.items.length) { const n = (st) => v.items.filter((x) => x.status === st).length; lines.push(`  需求条目：${v.items.length - n('dropped')} 条（${[['confirmed', '已确认'], ['changed', '已变更'], ['draft', '草稿']].filter(([k]) => n(k)).map(([k, t]) => `${t} ${n(k)}`).join('，')}${n('dropped') ? `；另有 ${n('dropped')} 条已移出` : ''}）`) }
     if (v.defects.length) { const open = openDefects(v), w = v.defects.filter((d) => d.status === 'waived').length; lines.push(`  缺陷：未关闭 ${open.length} 条${open.length ? `（${['P0', 'P1', 'P2', 'P3'].filter((p) => open.some((d) => d.severity === p)).map((p) => `${p} ${open.filter((d) => d.severity === p).length}`).join('，')}）` : ''} · 已关闭 ${v.defects.length - open.length - w}${w ? ` · 豁免 ${w}` : ''}`) }
-    if (v.cases.length) { const cs = liveCases(v); lines.push(`  用例：${cs.length} 条（${caseCount(cs)}）`) }
+    if (liveCases(v).length) { const cs = liveCases(v); lines.push(`  用例：${cs.length} 条（${caseCount(cs)}）`) }
+    if (acCases(v).length) { const cs = acCases(v); lines.push(`  生产验收用例：${cs.length} 条（${caseCount(cs)}）`) }
     if (v.changes.length) { const open = v.changes.filter((x) => !x.closed); lines.push(`  变更：${v.changes.length} 条${open.length ? `，未完结 ${open.length} 条：${open.map((x) => `${x.id}（${x.summary}）${changeState(x)}`).join('；')}` : '，全部已完结'}`) }
     if (v.decisions.length) lines.push(`  决定：有效 ${v.decisions.filter((d) => !d.replacedBy).length} 条${v.decisions.some((d) => d.replacedBy) ? `，被替代 ${v.decisions.filter((d) => d.replacedBy).length} 条` : ''}（decision list 查看，重新设计前先查）`)
     for (const b of v.blocks) lines.push(`  阻塞 ${b.days} 天（归 ${nm(b.owner)}）：${b.text}`)
@@ -711,6 +737,10 @@ const HELP = `用法：node tools/panel.mjs <命令> [--参数 值 ...]
       （每执行一次记一次。失败和阻塞一次一条；只听人说的要带他针对这条用例的 --quote，一次一条，--by 是他）
   case regress --case 用例,用例 --reason --by                   （实现或文档变了、要重新执行。需求条目变更、缺陷修复后会自动标）
   case waive --case --scope --quote [--until --decision] --by   （不通过也往下走，只有人能定，--by 是豁免的成员）
+  case add --type acceptance --title --priority P0|P1 --source 测试用例,缺陷,变更 [--note] --by
+      （生产验收用例，编号 AC-…；--source 是它来自哪些已登记的测试用例、缺陷、变更）
+  case accept --case AC-… --quote [--actual --build] --by      （人对一条生产验收用例的验收，一次一条，--by 是验收人；
+      要先有 case result 记的通过；他自己在生产上操作的，带 --actual 写他说看到了什么）
   case list [--status ${Object.keys(CASE_STATUS).join('|')}]
   review add --stage --perspective 视角 --reviewer 成员标识|agent:说明 --verdict pass|fail [--finding 意见 --finding 意见 --summary --quote --relayed-by 成员] --by
       （评审人没有参与编写；独立会话或子 agent 写 agent:说明。每条意见一个 --finding；不通过的改完要再评一轮。

@@ -202,7 +202,7 @@
 | 测试用例（覆盖矩阵、评审、步骤和预期结果） | `versions/{ver}/testing/test-cases.md` | 单文件；每条用例用 `case add` 登记，执行结果用 `case result` 记录，不写在文档里 |
 | 缺陷记录（复现步骤、修复历程等叙述） | `versions/{ver}/testing/defects.md` | 单文件；状态用 `defect` 命令记录，不写在文档里 |
 | 测试报告 | `versions/{ver}/testing/test-report.md` | |
-| **验收计划与用例** | `versions/{ver}/testing/acceptance.md` | 发布后生产验收，SOP-12 |
+| **验收计划与用例** | `versions/{ver}/testing/acceptance.md` | 发布后生产验收，SOP-12；每条用例用 `case add --type acceptance` 登记，执行结果用 `case result`、人的验收用 `case accept` 记录，不写在文档里 |
 | 版本内变更记录（内容和原因的细节） | `versions/{ver}/CHANGES.md` | 先用 `change open` 登记拿到编号，再改文档；登记和处理进度用命令记录，不写在文档里 |
 | 使用者的决定（含待确认问题的答复、暂定值、范围扩大） | 用 `decision add` 登记；背景说明写 `versions/{ver}/decisions.md` | 原话照录；跨版本技术选型仍写 ADR |
 | 产品架构变更 | `foundation/product-arch/` + changelog.md | 跨版本基线 |
@@ -258,6 +258,7 @@
 ❌ 把使用者口头说的、自己没有核实的情况记成门控条件「通过」（见 SOP-07 阶段签收）
 ❌ 手工创建、修改、删除 `state/` 下的事件文件，或在文档里手写阶段、签收、进度、需求条目状态、用例执行结果、缺陷状态、变更的处理状态
 ❌ 把自己写的产出自己看一遍记成评审；删减或改轻评审人的意见；自己把评审意见记成「不改」（只有成员能定）；评审团自动放行被命令拒绝后想办法凑条件
+❌ 把生产验收用例的「执行通过」当成「已验收」；没有验收人针对这条用例的原话就记验收
 ❌ 没有实际执行就记用例通过；把使用者一句「都过了」记成多条用例通过（转述的结果一次一条，带他针对这条用例的原话）
 ❌ 自己编登记编号（需求条目、用例、缺陷、决定、变更、评审由命令分配；其他编号按「成员标识 + 本人流水号」取，见 [agents/state.md](./agents/state.md) §9）（写错了用作废命令，见 [agents/state.md](./agents/state.md)）
 ❌ 把使用者没回答的事写成「已同意」，或把简短回答扩大解读；重新设计时违背仍有效的决定（`decision list`）；在原话里加自己的说明或截短原话；自己完结变更

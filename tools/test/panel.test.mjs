@@ -58,7 +58,15 @@ function pass(r, v, stage, d, signer = 'xiaolin') {
     if (!ver.reviews.some((x) => x.stage === 'test_design' && x.at >= ver.current.since)) r.ok('review', 'add', '--version', v, '--stage', 'test_design', '--perspective', '测试', '--reviewer', 'agent:独立会话', '--verdict', 'pass', '--by', 'ai', '--at', at('11'))
     if (!ver.items.length && !ver.cases.length) r.ok('case', 'add', '--version', v, '--title', '修复点回归', '--priority', 'P0', '--type', 'api', '--note', '热修复的回归', '--by', 'ai', '--at', at('10'))
   }
-  const todo = ['dev', 'test'].includes(stage) ? ver.cases.filter((t) => !['pass', 'waived'].includes(t.status)).map((t) => t.id) : []
+  // The release gate wants every production acceptance case accepted by a person.
+  if (stage === 'release') {
+    if (!ver.cases.some((t) => t.type === 'acceptance')) r.ok('case', 'add', '--version', v, '--type', 'acceptance', '--title', '线上完成预约', '--priority', 'P0', '--source', ver.cases[0].id, '--by', 'ai', '--at', at('10'))
+    for (const t of r.state().versions.find((x) => x.id === v).cases.filter((t) => t.type === 'acceptance' && !['accepted', 'waived'].includes(t.status))) {
+      r.ok('case', 'result', '--version', v, '--case', t.id, '--result', 'pass', '--actual', '线上预约成功', '--by', 'ai', '--at', at('11'))
+      r.ok('case', 'accept', '--version', v, '--case', t.id, '--quote', '这条过', '--by', signer, '--at', at('12'))
+    }
+  }
+  const todo = ['dev', 'test'].includes(stage) ? ver.cases.filter((t) => t.type !== 'acceptance' && !['pass', 'waived'].includes(t.status)).map((t) => t.id) : []
   if (todo.length) r.ok('case', 'result', '--version', v, '--case', todo.join(','), '--result', 'pass', '--actual', '接口返回 200', '--by', 'ai', '--at', at('10'))
   r.ok('stage', 'check', '--version', v, '--stage', stage, '--check', '条件|ok|依据|manual', '--by', 'ai', '--at', at('15'))
   r.ok('stage', 'request', '--version', v, '--stage', stage, '--to', signer, '--summary', '摘要', '--by', 'ai', '--at', at('16'))
@@ -215,7 +223,36 @@ test('release needs the product owner and a downstream check for every other ope
   r.ok('deploy', '--env', 'production', '--action', 'deploy', '--versions', 'v1.0.0', '--build', 'b1', '--approved-by', 'xiaolin', '--quote', '上', '--by', 'azhe', '--at', '2026-10-08T21:00')
   assert.match(check('2026-10-08T22:00'), /线上版本标识已核对（还没核对/)
   r.ok('deploy', '--env', 'production', '--action', 'verify', '--versions', 'v1.0.0', '--checked', '页脚显示 b1', '--by', 'azhe', '--at', '2026-10-08T23:00')
+  // Production acceptance: cases are registered with their sources, run in production, then accepted one by one by a person.
+  const V = ['--version', 'v1.0.0'], AC = ['case', 'add', ...V, '--type', 'acceptance', '--priority', 'P0', '--by', 'ai']
+  const tc = r.state().versions.find((v) => v.id === 'v1.0.0').cases[0].id
+  assert.match(check('2026-10-08T23:05'), /还没有登记生产验收用例/)
+  r.no(/缺少 --source/, ...AC, '--title', '线上完成预约')
+  r.no(/没有登记 TC-nobody-009/, ...AC, '--title', '线上完成预约', '--source', 'TC-nobody-009')
+  assert.match(r.ok(...AC, '--title', '线上完成预约', '--source', tc, '--at', '2026-10-08T23:10'), /编号：AC-\S+（未执行）/)
+  r.ok(...AC, '--title', '线上取消预约', '--source', tc, '--at', '2026-10-08T23:11'); r.ok(...AC, '--title', '线上改期', '--source', tc, '--at', '2026-10-08T23:12')
+  const [a1, a2, a3] = r.state().versions.find((v) => v.id === 'v1.0.0').cases.filter((x) => x.type === 'acceptance').map((x) => x.id)
+  r.no(/没有通过的执行记录/, 'case', 'accept', ...V, '--case', a1, '--quote', '过', '--by', 'xiaolin')
+  assert.match(r.ok('case', 'result', ...V, '--case', a1, '--result', 'pass', '--actual', '线上预约成功，截图已传', '--build', 'b1', '--by', 'ai', '--at', '2026-10-08T23:20'), /还要人验收/)
+  assert.equal(check('2026-10-08T23:30').includes(`还没验收：${a1}（执行通过，等人验收）、${a2}（未执行）、${a3}（未执行）`), true)
+  r.no(/一次只记一条/, 'case', 'accept', ...V, '--case', `${a1},${a2}`, '--quote', '都过了', '--by', 'xiaolin')
+  r.no(/不是在册成员/, 'case', 'accept', ...V, '--case', a1, '--quote', '过', '--by', 'ai')
+  r.no(/不是生产验收用例/, 'case', 'accept', ...V, '--case', tc, '--quote', '过', '--by', 'xiaolin')
+  r.ok('case', 'accept', ...V, '--case', a1, '--quote', '预约这条过', '--by', 'xiaolin', '--at', '2026-10-08T23:40')
+  // A person who ran it in production himself: his own account is the run. Only the product owner may waive.
+  r.ok('case', 'accept', ...V, '--case', a2, '--quote', '取消我自己点了，没问题', '--actual', '小林说他在线上取消了一单，列表刷新了', '--by', 'xiaolin', '--at', '2026-10-08T23:45')
+  r.no(/只能由产品负责人豁免/, 'case', 'waive', ...V, '--case', a3, '--scope', '改期入口下版才开', '--quote', '改期先不验', '--by', 'azhe')
+  r.ok('case', 'waive', ...V, '--case', a3, '--scope', '改期入口下版才开', '--quote', '改期先不验', '--by', 'xiaolin', '--at', '2026-10-08T23:50')
+  assert.match(r.ok('status'), /生产验收用例：3 条（已豁免 1、已验收 2）/)
+  assert.match(r.ok('case', 'list', ...V).split('\n').find((l) => l.startsWith(a1)), new RegExp(`P0 \\| 生产验收 \\| 已验收 \\| 来源 ${tc} \\|.*验收「预约这条过」`))
   assert.match(check('2026-10-09T09:00'), /门控通过/)
+  // Going back to development and releasing again: what was accepted on the old build has to be accepted again.
+  r.ok('stage', 'rollback', ...V, '--from', 'release', '--to', 'dev', '--reason', '验收后发现要补一处', '--quote', '退回去改', '--by', 'xiaolin', '--at', '2026-10-09T09:01')
+  r.no(/进入「发布」阶段/, 'case', 'accept', ...V, '--case', a1, '--quote', '过', '--by', 'xiaolin')
+  ;['dev', 'test'].forEach((st, n) => { const t = `2026-10-09T09:0${2 + n * 2}`; r.ok('case', 'result', ...V, '--case', tc, '--result', 'pass', '--actual', '重测通过', '--by', 'ai', '--at', t); r.ok('stage', 'check', ...V, '--stage', st, '--check', 'a|ok|b', '--by', 'ai', '--at', t); r.ok('stage', 'request', ...V, '--stage', st, '--to', 'xiaolin', '--summary', '摘要', '--by', 'ai', '--at', t); r.ok('stage', 'complete', ...V, '--stage', st, '--signer', 'xiaolin', '--quote', '好', '--by', 'ai', '--at', t); r.ok('stage', 'enter', ...V, '--stage', st === 'dev' ? 'test' : 'release', '--by', 'ai', '--at', `2026-10-09T09:0${3 + n * 2}`) })
+  assert.match(r.ok('status'), /生产验收用例：3 条（需回归 2、已豁免 1）/)
+  for (const id of [a1, a2]) r.ok('case', 'accept', ...V, '--case', id, '--quote', '新版本上看过了', '--actual', '小林在新版本上重做了一遍', '--by', 'xiaolin', '--at', '2026-10-09T09:06')
+  assert.match(check('2026-10-09T09:07'), /门控通过/)
   r.ok('stage', 'request', '--version', 'v1.0.0', '--stage', 'release', '--to', 'xiaolin', '--summary', '摘要', '--by', 'ai', '--at', '2026-10-09T09:10')
   const done = ['stage', 'complete', '--version', 'v1.0.0', '--stage', 'release', '--quote', '确认', '--by', 'ai', '--at', '2026-10-09T10:00']
   r.no(/只能由产品负责人/, ...done, '--signer', 'azhe')
