@@ -56,7 +56,7 @@ function versionOf(c, f) {
  * compete for a number. Without a known operator the number is a short random code instead.
  */
 function nextId(c, prefix) {
-  const taken = new Set(c.all.events.map((e) => e.item ?? e.defect ?? e.dec ?? e.chg ?? e.tc).filter(Boolean))
+  const taken = new Set(c.all.events.map((e) => e.item ?? e.defect ?? e.dec ?? e.chg ?? e.tc ?? e.rv).filter(Boolean))
   if (c.me) {
     const mine = [...taken].filter((id) => id.startsWith(`${prefix}-${c.me}-`)).map((id) => Number(id.slice(prefix.length + c.me.length + 2))).filter(Number.isInteger)
     return `${prefix}-${c.me}-${String(Math.max(0, ...mine) + 1).padStart(3, '0')}`
@@ -84,6 +84,18 @@ const casesOf = (v, raw) => { const ids = list(raw); if (!ids.length) fail('缺�
 // A case only counts while something it tests is still in the version.
 const liveCases = (v) => v.cases.filter((x) => !x.items.length || x.items.some((id) => v.items.find((it) => it.id === id)?.status !== 'dropped'))
 const caseCount = (cs) => Object.keys(CASE_STATUS).filter((s) => cs.some((x) => x.status === s)).map((s) => `${CASE_STATUS[s]} ${cs.filter((x) => x.status === s).length}`).join('、')
+/**
+ * Where the independent review of a stage stands. Only reviews made since the stage was (re)entered count, and per
+ * perspective only the latest one: a second round replaces the first.
+ */
+function reviewState(v, stage) {
+  const rs = v.current?.stage === stage ? v.reviews.filter((r) => r.stage === stage && Date.parse(r.at) >= Date.parse(v.current.since)) : []
+  const last = [...new Map(rs.map((r) => [r.perspective, r])).values()], failing = last.filter((r) => r.verdict === 'fail')
+  const open = rs.flatMap((r) => r.findings.filter((x) => !x.resolved).map((x) => `${r.id} 第 ${x.n} 条`))
+  const why = !rs.length ? '进入本阶段后还没有评审记录（review add）' : failing.length ? `评审结论是不通过：${failing.map((r) => `${r.id}（${r.perspective}）`).join('、')}，改完要再评一轮` : open.length ? `还有没处理的评审意见：${open.join('、')}（review resolve）` : ''
+  return { rs, last, ok: !why, why, text: `${last.length} 个视角评审通过（${last.map((r) => `${r.perspective}：${r.id}`).join('，')}），${rs.reduce((n, r) => n + r.findings.length, 0)} 条意见都已处理` }
+}
+const MODE_NAME = { human: '人工签收', review_human: '评审后人工签收', auto: '评审团自动放行' }
 const openDefects = (v) => v.defects.filter((d) => !['closed', 'waived'].includes(d.status))
 /** Gate conditions the tool can verify by itself from the ledger, so nobody has to count rows. */
 function autoChecks(v, stage, online) {
@@ -94,6 +106,8 @@ function autoChecks(v, stage, online) {
   }
   if (stage === 'test_design') {
     const live = v.items.filter((x) => x.status !== 'dropped'), bare = live.filter((x) => !v.cases.some((t) => t.items.includes(x.id)))
+    const rv = reviewState(v, stage)
+    out.push({ text: '用例经过独立评审，结论通过，意见都已处理', ok: rv.ok, evidence: rv.ok ? rv.text : rv.why })
     out.push({ text: '用例已登记，每条需求条目都有对应的用例', ok: v.cases.length > 0 && !bare.length, evidence: !v.cases.length ? '还没有登记用例（case add）' : bare.length ? `还没有用例的条目：${bare.map((x) => `${x.id} ${x.name}`).join('、')}（case add --items）` : `${live.length} 条需求条目，${liveCases(v).length} 条用例` })
   }
   if (stage === 'dev') {
@@ -278,10 +292,24 @@ const commands = {
     const check = v.current.check
     if (!check) fail('签收前要先做一次本阶段的门控核对（stage check），并且是这次进入阶段之后做的')
     if (check.result !== 'pass') fail('最近一次门控核对没有通过，不能签收')
-    const mode = oneOf(f.mode ?? 'human', MODES, '放行方式')
-    if (mode !== 'human') fail('「评审后人工签收」和「评审团自动放行」要等评审记录落地后才能用，目前只能人工签收（--mode human，或不写 --mode）')
+    // The project setting is the loosest way this gate may be passed; a stricter way is always allowed.
+    const setting = c.state.settings.gates.find((g) => g.stage === stage).mode
+    let mode = oneOf(f.mode ?? (setting === 'review_human' ? 'review_human' : 'human'), MODES, '放行方式')
+    if (mode === 'human' && setting === 'review_human') mode = 'review_human'
+    if (mode === 'auto' && setting !== 'auto') fail(`「${STAGE_NAME[stage]}」的签收设置是「${MODE_NAME[setting]}」，不能由评审团自动放行。要改设置只能由成员本人决定（settings set）`)
+    const rv = reviewState(v, stage)
+    if (mode !== 'human' && !rv.ok) fail(`「${MODE_NAME[mode]}」要先有通过的评审：${rv.why}`)
+    if (mode === 'auto') {
+      // Nobody reads the summary before an automatic release, so everything it rests on has to be checkable without a person.
+      if (rv.last.length < 2) fail(`评审团自动放行至少要两个不同视角的评审都通过，现在只有 ${rv.last.length} 个（${rv.last.map((r) => r.perspective).join('、')}）`)
+      if (rv.last.some((r) => !r.reviewer.startsWith('agent:'))) fail('评审团自动放行只认独立 agent 做的评审；有成员参与评审的，由他人工签收')
+      const told = check.checks.filter((x) => x.told)
+      if (told.length) fail(`这次门控核对里有 ${told.length} 条是按口述记的、没有核实（${told.map((x) => x.text).join('；')}），不能自动放行，要由人签收`)
+      if (rv.rs.some((r) => r.findings.some((x) => x.resolved?.how === 'wontfix'))) fail('有评审意见是使用者决定不改的，这一关要由人签收')
+      return commit(c, v.id, { type: 'stage_complete', stage, gate_check: check.id, signoff: { mode, by: 'review-panel', summary: need(f, 'summary', '评审结论摘要：评了什么、各视角的结论'), review: rv.last.map((r) => r.id) } }, f) + `\n「${STAGE_NAME[stage]}」由评审团自动放行，没有人签收。汇报时要告诉使用者这一关是自动放行的，以及评审看了什么。`
+    }
     if (!v.waiting || Date.parse(v.waiting.since) < Date.parse(check.at)) fail('签收前要先把本阶段摘要和门控核对结果给签收人看，并记录请求签收（stage request，在最近一次门控核对之后）')
-    const signoff = { mode }
+    const signoff = { mode, ...(mode === 'review_human' ? { review: rv.last.map((r) => r.id) } : {}) }
     const signer = member(c, need(f, 'signer', '签收人'), '签收人')
     if (!Object.values(v.owners).includes(signer)) fail(`签收人必须是 ${v.id} 登记的负责人之一`)
     if (stage === 'release' && signer !== v.owners.product) fail('发布完成的交付确认只能由产品负责人签收')
@@ -409,6 +437,32 @@ const commands = {
   'defect list'(c, f) {
     const v = versionOf(c, f), nm = (id) => c.state.members.find((m) => m.id === id)?.name ?? id
     return v.defects.length ? v.defects.map((d) => `${d.id} | ${d.severity} | ${DEFECT_STATUS[d.status]}${d.reopened ? `（退回 ${d.reopened} 次）` : ''} | ${DEFECT_FOUND[d.foundIn]}发现，${d.status === 'closed' ? `用了 ${d.days} 天` : `已 ${d.days} 天`}${d.assignee ? '，修复 ' + nm(d.assignee) : ''}${d.case ? '，用例 ' + d.case : ''} | ${d.title}`).join('\n') : `${v.id} 还没有登记缺陷。`
+  },
+  'review add'(c, f) {
+    const v = versionOf(c, f), stage = oneOf(f.stage, FLOWS[v.flow], '评审的是哪个阶段的产出 --stage')
+    if (v.current?.stage !== stage) fail(`「${STAGE_NAME[stage]}」不在进行中${v.current ? `，当前是「${v.current.name}」` : ''}。评审的是进行中阶段的产出`)
+    // The reviewer is someone who did not write what is being reviewed: a member, or a separate agent session.
+    const who = need(f, 'reviewer', '谁评审的：成员标识，或 agent:说明（如 agent:独立会话）')
+    const reviewer = who.startsWith('agent:') ? (who.length > 6 ? who : fail('agent: 后面写明是哪个独立会话或子 agent')) : member(c, who === 'me' ? c.me : who, '评审人')
+    const verdict = oneOf(f.verdict, ['pass', 'fail'], '评审结论 --verdict'), findings = [].concat(f.finding ?? []).filter((x) => x !== true).map((x) => String(x).trim())
+    if (verdict === 'fail' && !findings.length) fail('结论是不通过时，至少要有一条 --finding 说明哪里不通过')
+    const id = nextId(c, 'RV'), n = v.reviews.filter((r) => r.stage === stage && r.perspective === f.perspective && Date.parse(r.at) >= Date.parse(v.current.since)).length + 1
+    const out = commit(c, v.id, { type: 'review_add', rv: id, stage, perspective: need(f, 'perspective', '评审视角，如 产品、研发、测试、安全'), reviewer, verdict, findings, ...pick(f, ['summary']) }, f)
+    return out + `\n编号：${id}（${f.perspective}视角第 ${n} 轮，${verdict === 'pass' ? '通过' : '不通过'}${findings.length ? `，${findings.length} 条意见要逐条处理：review resolve` : ''}）。${n > 2 ? '同一视角已经超过两轮：把还没解决的问题列给使用者决定，不再自己改了再评。' : ''}`
+  },
+  'review resolve'(c, f) {
+    const v = versionOf(c, f), r = v.reviews.find((x) => x.id === need(f, 'review', '评审编号')) ?? fail(`${v.id} 没有评审 ${f.review}。已有：${v.reviews.map((x) => x.id).join('、') || '（还没有）'}`)
+    const n = Number(need(f, 'finding', '第几条意见')), x = r.findings.find((y) => y.n === n) ?? fail(`评审 ${r.id} 没有第 ${f.finding} 条意见，它一共 ${r.findings.length} 条`)
+    const how = oneOf(f.how, ['fixed', 'wontfix'], '怎么处理的 --how')
+    // Not acting on a finding is a person's call; the agent cannot dismiss a reviewer's objection by itself.
+    const e = { type: 'review_resolve', rv: r.id, finding: n, how, note: need(f, 'note', how === 'fixed' ? '改了什么、改在哪' : '为什么不改') }
+    if (how === 'wontfix') e.quote = need(f, 'quote', '决定不改的成员的原话')
+    return commit(c, v.id, e, f, { byMember: how === 'wontfix' }) + `\n「${x.text}」已记为${how === 'fixed' ? '已改' : '不改'}。`
+  },
+  'review list'(c, f) {
+    const v = versionOf(c, f), nm = (id) => id.startsWith('agent:') ? id.slice(6) : c.state.members.find((m) => m.id === id)?.name ?? id
+    const rs = f.stage ? v.reviews.filter((r) => r.stage === oneOf(f.stage, STAGES, '阶段')) : v.reviews
+    return rs.length ? rs.map((r) => `${r.id} | ${STAGE_NAME[r.stage]} | ${r.perspective} | ${r.verdict === 'pass' ? '通过' : '不通过'} | ${r.at.slice(0, 16).replace('T', ' ')} ${nm(r.reviewer)}${r.summary ? ' | ' + r.summary : ''}` + r.findings.map((x) => `\n    ${x.n}. ${x.text} → ${x.resolved ? (x.resolved.how === 'fixed' ? '已改：' : '不改：') + x.resolved.note + (x.resolved.quote ? `（${nm(x.resolved.by)}「${x.resolved.quote}」）` : '') : '未处理'}`).join('')).join('\n') : `${v.id} 还没有评审记录。`
   },
   'case add'(c, f) {
     const v = versionOf(c, f), items = list(f.items), miss = items.filter((id) => !v.items.some((x) => x.id === id))
@@ -569,6 +623,13 @@ function statusText(c, only) {
     lines.push(`  目标：${v.goal}`, `  负责人：产品 ${nm(v.owners.product)} / 研发 ${nm(v.owners.engineering)} / 测试 ${nm(v.owners.testing)}${v.owners.ops ? ' / 运维 ' + nm(v.owners.ops) : ''}`)
     lines.push(`  进度：${v.stages.map((x) => SHORT[x.key] + MARK[x.state]).join(' ')}${v.rollbacks.length ? `（回退 ${v.rollbacks.length} 次）` : ''}`)
     if (v.current?.check) lines.push(`  门控核对：${md(v.current.check.at)} ${v.current.check.result === 'pass' ? '通过' + (v.current.check.checks.some((x) => x.told) ? `（其中 ${v.current.check.checks.filter((x) => x.told).length} 条按口述，没有核实）` : '') : '未通过：' + v.current.check.checks.filter((x) => !x.ok).map((x) => x.text).join('；')}`)
+    // How the open gate may be passed, and where its review stands, whenever either differs from a plain human sign-off.
+    if (v.current) {
+      const setting = s.settings.gates.find((g) => g.stage === v.current.stage).mode, rv = reviewState(v, v.current.stage)
+      if (setting !== 'human' || rv.rs.length) lines.push(`  评审：${rv.ok ? rv.text : rv.why}${setting !== 'human' ? ` · 本阶段签收方式：${MODE_NAME[setting]}` : ''}`)
+    }
+    const auto = v.stages.filter((x) => x.signoff?.mode === 'auto')
+    if (auto.length) lines.push(`  评审团自动放行（没有人签收）：${auto.map((x) => x.name).join('、')}`)
     if (v.waiting) lines.push(`  等签收：已请 ${v.waiting.to.map(nm).join('、')} 签收，等了 ${v.waiting.days} 天`)
     if (v.items.length) { const n = (st) => v.items.filter((x) => x.status === st).length; lines.push(`  需求条目：${v.items.length - n('dropped')} 条（${[['confirmed', '已确认'], ['changed', '已变更'], ['draft', '草稿']].filter(([k]) => n(k)).map(([k, t]) => `${t} ${n(k)}`).join('，')}${n('dropped') ? `；另有 ${n('dropped')} 条已移出` : ''}）`) }
     if (v.defects.length) { const open = openDefects(v), w = v.defects.filter((d) => d.status === 'waived').length; lines.push(`  缺陷：未关闭 ${open.length} 条${open.length ? `（${['P0', 'P1', 'P2', 'P3'].filter((p) => open.some((d) => d.severity === p)).map((p) => `${p} ${open.filter((d) => d.severity === p).length}`).join('，')}）` : ''} · 已关闭 ${v.defects.length - open.length - w}${w ? ` · 豁免 ${w}` : ''}`) }
@@ -629,7 +690,7 @@ const HELP = `用法：node tools/panel.mjs <命令> [--参数 值 ...]
   stage complete --signer --quote --by                         （之前要有通过的 stage check 和之后的 stage request）
   stage rollback --from --to --reason --quote [--ref] --by      （不用 --stage）
 
-需求条目、用例、缺陷、决定、变更（都要 --version；编号由命令分配：成员标识 + 他自己的流水号，如 BUG-lin-003）
+需求条目、用例、缺陷、决定、变更、评审（都要 --version；编号由命令分配：成员标识 + 他自己的流水号，如 BUG-lin-003）
   item add --name --priority P0|P1|P2 [--module --source] --by
   item confirm --item --quote [--priority] --by                （--by 是确认的成员；确认包含优先级，他改了优先级就带 --priority）
   item change --item --ref 变更编号 [--note] --by                 （变更编号要先用 change open 登记）
@@ -642,6 +703,11 @@ const HELP = `用法：node tools/panel.mjs <命令> [--参数 值 ...]
   case regress --case 用例,用例 --reason --by                   （实现或文档变了、要重新执行。需求条目变更、缺陷修复后会自动标）
   case waive --case --scope --quote [--until --decision] --by   （不通过也往下走，只有人能定，--by 是豁免的成员）
   case list [--status ${Object.keys(CASE_STATUS).join('|')}]
+  review add --stage --perspective 视角 --reviewer 成员标识|agent:说明 --verdict pass|fail [--finding 意见 --finding 意见 --summary] --by
+      （评审人没有参与编写；独立会话或子 agent 写 agent:说明。每条意见一个 --finding；不通过的改完要再评一轮）
+  review resolve --review --finding 第几条 --how fixed|wontfix --note [--quote] --by
+      （fixed 写改了什么；wontfix 是不改，只有成员能定，要他的原话，--by 是他）
+  review list [--stage]
   defect open --title --severity P0|P1|P2|P3 --found-in self_test|test|prod_verify|acceptance [--module --case 已登记的用例编号] --by
   defect status --defect --to fixing|fixed|verifying|open [--assignee --build --note] --by
       （fixed 已修复待复测，verifying 复测通过待人验收；open 是退回或重新打开，要写 --note）

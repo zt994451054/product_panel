@@ -55,6 +55,7 @@ function pass(r, v, stage, d, signer = 'xiaolin') {
   // The test-design gate wants a case for every item; the test gate wants every case passed.
   if (stage === 'test_design') {
     for (const it of ver.items.filter((x) => x.status !== 'dropped' && !ver.cases.some((t) => t.items.includes(x.id)))) r.ok('case', 'add', '--version', v, '--title', '正常预约', '--priority', 'P0', '--type', 'api', '--items', it.id, '--by', 'ai', '--at', at('10'))
+    if (!ver.reviews.some((x) => x.stage === 'test_design' && x.at >= ver.current.since)) r.ok('review', 'add', '--version', v, '--stage', 'test_design', '--perspective', '测试', '--reviewer', 'agent:独立会话', '--verdict', 'pass', '--by', 'ai', '--at', at('11'))
     if (!ver.items.length && !ver.cases.length) r.ok('case', 'add', '--version', v, '--title', '修复点回归', '--priority', 'P0', '--type', 'api', '--note', '热修复的回归', '--by', 'ai', '--at', at('10'))
   }
   const todo = ['dev', 'test'].includes(stage) ? ver.cases.filter((t) => !['pass', 'waived'].includes(t.status)).map((t) => t.id) : []
@@ -159,11 +160,48 @@ test('gate settings: only members may change them, test and release stay human, 
   feat(r, 'v1.0.0', '2026-10-02T09:30')
   r.ok('stage', 'check', '--version', 'v1.0.0', '--stage', 'requirements', '--check', 'a|ok|b', '--by', 'ai', '--at', '2026-10-02T10:00')
   r.ok('stage', 'request', '--version', 'v1.0.0', '--stage', 'requirements', '--to', 'xiaolin', '--summary', '摘要', '--by', 'ai', '--at', '2026-10-02T10:30')
-  // Review records do not exist yet, so nothing but a human sign-off is accepted, whatever the setting says.
-  r.no(/目前只能人工签收/, 'stage', 'complete', '--version', 'v1.0.0', '--stage', 'requirements', '--mode', 'auto', '--summary', 's', '--review', 'RV-1', '--by', 'ai', '--at', '2026-10-02T11:00')
-  r.no(/目前只能人工签收/, 'stage', 'complete', '--version', 'v1.0.0', '--stage', 'requirements', '--mode', 'review_human', '--signer', 'xiaolin', '--quote', '好', '--review', 'RV-1', '--by', 'ai', '--at', '2026-10-02T11:00')
-  r.ok('stage', 'complete', '--version', 'v1.0.0', '--stage', 'requirements', '--signer', 'xiaolin', '--quote', '好', '--by', 'ai', '--at', '2026-10-02T11:00')
-  assert.equal(r.state().versions[0].stages[0].signoff.mode, 'human')
+  const V = ['--version', 'v1.0.0'], C = ['stage', 'complete', ...V, '--stage', 'requirements']
+  // The setting is the loosest way through: no automatic release here, and no human sign-off that skips the review.
+  r.no(/不能由评审团自动放行/, ...C, '--mode', 'auto', '--summary', 's', '--by', 'ai', '--at', '2026-10-02T11:00')
+  r.no(/要先有通过的评审：进入本阶段后还没有评审记录/, ...C, '--signer', 'xiaolin', '--quote', '好', '--by', 'ai', '--at', '2026-10-02T11:00')
+  r.no(/要先有通过的评审/, ...C, '--mode', 'human', '--signer', 'xiaolin', '--quote', '好', '--by', 'ai', '--at', '2026-10-02T11:00')
+  r.ok('whoami', '--set', 'xiaolin')
+  const RA = ['review', 'add', ...V, '--stage', 'requirements', '--perspective', '研发']
+  r.no(/至少要有一条 --finding/, ...RA, '--reviewer', 'azhe', '--verdict', 'fail', '--by', 'ai')
+  r.no(/不是在册成员/, ...RA, '--reviewer', 'nobody', '--verdict', 'pass', '--by', 'ai')
+  r.no(/不在进行中/, 'review', 'add', ...V, '--stage', 'tech', '--perspective', '研发', '--reviewer', 'azhe', '--verdict', 'pass', '--by', 'ai')
+  assert.match(r.ok(...RA, '--reviewer', 'azhe', '--verdict', 'fail', '--finding', '没写取消预约的截止时间', '--finding', '并发预约没有验收标准', '--by', 'ai', '--at', '2026-10-02T11:10'), /编号：RV-xiaolin-001（研发视角第 1 轮，不通过，2 条意见要逐条处理/)
+  r.no(/评审结论是不通过：RV-xiaolin-001（研发）/, ...C, '--signer', 'xiaolin', '--quote', '好', '--by', 'ai', '--at', '2026-10-02T11:20')
+  const RS = ['review', 'resolve', ...V, '--review', 'RV-xiaolin-001']
+  r.no(/没有第 3 条意见/, ...RS, '--finding', '3', '--how', 'fixed', '--note', 'x', '--by', 'ai')
+  r.ok(...RS, '--finding', '1', '--how', 'fixed', '--note', 'requirements.md 补了截止时间', '--by', 'ai', '--at', '2026-10-02T11:30')
+  // Leaving a finding as it is belongs to a person, with their own words.
+  r.no(/不是在册成员/, ...RS, '--finding', '2', '--how', 'wontfix', '--note', '下一版再定', '--quote', '并发这条这版先不写', '--by', 'ai')
+  r.ok(...RS, '--finding', '2', '--how', 'wontfix', '--note', '下一版再定', '--quote', '并发这条这版先不写', '--by', 'xiaolin', '--at', '2026-10-02T11:40')
+  // A failed round stays failed until the same perspective reviews again.
+  r.no(/改完要再评一轮/, ...C, '--signer', 'xiaolin', '--quote', '好', '--by', 'ai', '--at', '2026-10-02T11:50')
+  assert.match(r.ok(...RA, '--reviewer', 'azhe', '--verdict', 'pass', '--by', 'ai', '--at', '2026-10-02T12:00'), /研发视角第 2 轮，通过/)
+  r.ok(...C, '--signer', 'xiaolin', '--quote', '好', '--by', 'ai', '--at', '2026-10-02T13:00')
+  const so = r.state().versions[0].stages[0].signoff
+  assert.equal(so.mode, 'review_human'); assert.deepEqual(so.review, ['RV-xiaolin-002']); assert.equal(so.by, 'xiaolin')
+  assert.match(r.ok('review', 'list', ...V), /RV-xiaolin-001 \| 需求分析 \| 研发 \| 不通过[^\n]*\n    1\. 没写取消预约的截止时间 → 已改：requirements.md 补了截止时间\n    2\. 并发预约没有验收标准 → 不改：下一版再定（小林「并发这条这版先不写」）/)
+
+  // Automatic release: only where a member opened the gate, on two independent agent reviews, with nothing taken on someone's word.
+  r.ok('settings', 'set', '--key', 'gate.design', '--value', 'auto', '--quote', '设计这关交给评审团自动放行', '--by', 'xiaolin', '--at', '2026-10-03T08:00')
+  r.ok('stage', 'enter', ...V, '--stage', 'design', '--by', 'ai', '--at', '2026-10-03T09:00')
+  const D = ['stage', 'complete', ...V, '--stage', 'design', '--mode', 'auto', '--summary', '产品和研发两个视角评审通过'], RD = ['review', 'add', ...V, '--stage', 'design', '--verdict', 'pass', '--by', 'ai']
+  r.ok('stage', 'check', ...V, '--stage', 'design', '--check', 'a|ok|b', '--check', '原型已评审|ok|未核实|told|xiaolin|原型我看过了这条按我说的算', '--by', 'ai', '--at', '2026-10-03T10:00')
+  r.ok(...RD, '--perspective', '产品', '--reviewer', 'agent:产品视角独立会话', '--at', '2026-10-03T10:10')
+  r.no(/至少要两个不同视角/, ...D, '--by', 'ai', '--at', '2026-10-03T10:20')
+  r.ok(...RD, '--perspective', '研发', '--reviewer', 'azhe', '--at', '2026-10-03T10:30')
+  r.no(/只认独立 agent 做的评审/, ...D, '--by', 'ai', '--at', '2026-10-03T10:40')
+  r.ok(...RD, '--perspective', '研发', '--reviewer', 'agent:研发视角独立会话', '--at', '2026-10-03T10:50')
+  r.no(/按口述记的、没有核实/, ...D, '--by', 'ai', '--at', '2026-10-03T11:00')
+  r.ok('stage', 'check', ...V, '--stage', 'design', '--check', 'a|ok|b', '--by', 'ai', '--at', '2026-10-03T11:10')
+  assert.match(r.ok(...D, '--by', 'ai', '--at', '2026-10-03T11:20'), /由评审团自动放行，没有人签收/)
+  const sd = r.state().versions[0].stages[1].signoff
+  assert.equal(sd.mode, 'auto'); assert.equal(sd.by, 'review-panel'); assert.equal(sd.review.length, 2); assert.equal(sd.quote, null)
+  assert.match(r.ok('check'), /检查通过/)
 })
 
 test('release needs the product owner and a downstream check for every other open version', () => {
@@ -657,6 +695,9 @@ test('cases: every item needs one before development, every case has to pass or 
   r.ok('item', 'confirm', ...V, '--item', f2, '--quote', '取消预约这条确认', '--by', 'xiaolin', '--at', at('05', '12'))
   r.ok(...C, '--title', '开始前 2 小时内不能取消', '--items', f2, '--by', 'ai', '--at', at('05', '13'))
   r.ok(...C, '--title', '弱网下预约', '--note', '兼容性', '--by', 'ai', '--at', at('05', '13'))
+  // Cases are reviewed by someone who did not write them before development may start.
+  assert.match(r.ok('stage', 'check', ...V, '--stage', 'test_design', '--check', 'a|ok|b', '--by', 'ai', '--at', at('05', '13')), /进入本阶段后还没有评审记录/)
+  r.ok('review', 'add', ...V, '--stage', 'test_design', '--perspective', '测试', '--reviewer', 'agent:独立会话', '--verdict', 'pass', '--by', 'ai', '--at', at('05', '14'))
   assert.match(r.ok('stage', 'check', ...V, '--stage', 'test_design', '--check', 'a|ok|b', '--by', 'ai', '--at', at('05', '15')), /门控通过/)
   r.ok('stage', 'request', ...V, '--stage', 'test_design', '--to', 'zhouzhou', '--summary', '摘要', '--by', 'ai', '--at', at('05', '16'))
   r.ok('stage', 'complete', ...V, '--stage', 'test_design', '--signer', 'zhouzhou', '--quote', '可以', '--by', 'ai', '--at', at('05', '17'))

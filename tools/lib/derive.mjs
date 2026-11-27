@@ -50,7 +50,7 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
   const newVersion = (e) => ({
     id: e.version, create: e, attrs: { ...e }, flow: e.flow,
     stages: Object.fromEntries(FLOWS[e.flow].map((s) => [s, { intervals: [], signoff: null, everDone: false, untracked: false, rollbacks: 0 }])),
-    open: null, holds: [], abandoned: null, blocks: [], progress: null, replans: [], rollbacks: [], checks: [], requests: [], downstream: [], items: new Map(), defects: new Map(), decisions: new Map(), changes: new Map(), cases: new Map(), conflicts: [], duplicates: [], log: [],
+    open: null, holds: [], abandoned: null, blocks: [], progress: null, replans: [], rollbacks: [], checks: [], requests: [], downstream: [], items: new Map(), defects: new Map(), decisions: new Map(), changes: new Map(), cases: new Map(), reviews: new Map(), conflicts: [], duplicates: [], log: [],
   })
   const paused = (v) => v.holds.length > 0 && !v.holds.at(-1).to
   const nextStage = (v) => FLOWS[v.flow].find((s) => !v.stages[s].signoff && !v.stages[s].untracked) ?? null
@@ -99,7 +99,7 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
     const isStage = ['stage_enter', 'stage_complete', 'stage_rollback', 'gate_check', 'signoff_request', 'onboard'].includes(e.type)
     if (isStage && v.abandoned) { bad('版本已放弃，不能再推进阶段'); continue }
     if (isStage && paused(v)) { bad('版本挂起中，恢复后才能推进阶段'); continue }
-    if (v.stages.release.signoff && ['hold', 'abandon', 'replan', 'onboard', 'stage_rollback', 'item_add', 'item_status', 'defect_open', 'defect_status', 'defect_waive', 'decision_add', 'change_open', 'change_affect', 'change_handle', 'change_close', 'case_add', 'case_result', 'case_regress', 'case_waive'].includes(e.type)) { bad('版本已经发布，不能再挂起、放弃、改期、回退，也不能再改它的需求条目、用例和缺陷、再登记决定和变更。线上有问题按生产缺陷处理，要修就开热修复版本'); continue }
+    if (v.stages.release.signoff && ['hold', 'abandon', 'replan', 'onboard', 'stage_rollback', 'item_add', 'item_status', 'defect_open', 'defect_status', 'defect_waive', 'decision_add', 'change_open', 'change_affect', 'change_handle', 'change_close', 'case_add', 'case_result', 'case_regress', 'case_waive', 'review_add', 'review_resolve'].includes(e.type)) { bad('版本已经发布，不能再挂起、放弃、改期、回退，也不能再改它的需求条目、用例和缺陷、再登记决定、变更和评审。线上有问题按生产缺陷处理，要修就开热修复版本'); continue }
     const flow = FLOWS[v.flow]
 
     switch (e.type) {
@@ -149,11 +149,12 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
       case 'resume': if (!paused(v)) { bad('版本没有挂起，不需要恢复'); continue } v.holds.at(-1).to = e.at; break
       case 'abandon': if (v.abandoned) { bad('版本已经放弃'); continue } if (paused(v)) v.holds.at(-1).to = e.at; v.abandoned = e; break
       case 'downstream_check': v.downstream.push(e); break
-      case 'item_add': case 'defect_open': case 'decision_add': case 'change_open': case 'case_add': {
-        const id = e.item ?? e.defect ?? e.dec ?? e.chg ?? e.tc
+      case 'item_add': case 'defect_open': case 'decision_add': case 'change_open': case 'case_add': case 'review_add': {
+        const id = e.item ?? e.defect ?? e.dec ?? e.chg ?? e.tc ?? e.rv
         if (ledger.has(id)) { bad(`编号 ${id} 已经被占用（${ledger.get(id)} 里先登记的那条生效）。这条后登记的没有生效：作废它再重新登记，会拿到新编号`); continue }
         ledger.set(id, v.id)
-        if (e.type === 'case_add') v.cases.set(id, { id, title: e.title, priority: e.priority, type: e.case_type, module: e.module ?? null, items: e.items ?? [], status: 'pending', at: e.at, by: e.by, runs: [], defect: null, why: null, waiver: null })
+        if (e.type === 'review_add') v.reviews.set(id, { id, stage: e.stage, perspective: e.perspective, reviewer: e.reviewer, verdict: e.verdict, summary: e.summary ?? null, findings: (e.findings ?? []).map((text, i) => ({ n: i + 1, text, resolved: null })), at: e.at, by: e.by })
+        else if (e.type === 'case_add') v.cases.set(id, { id, title: e.title, priority: e.priority, type: e.case_type, module: e.module ?? null, items: e.items ?? [], status: 'pending', at: e.at, by: e.by, runs: [], defect: null, why: null, waiver: null })
         else if (e.type === 'decision_add') {
           // A decision that overrides an earlier one retires it; the old one stays in the record, marked as replaced.
           const old = e.replaces ? v.decisions.get(e.replaces) : null
@@ -220,6 +221,12 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
         }
         break
       }
+      case 'review_resolve': {
+        const r = v.reviews.get(e.rv), x = r?.findings.find((y) => y.n === e.finding)
+        if (!x) { bad(`评审 ${e.rv} 没有第 ${e.finding} 条意见`); continue }
+        x.resolved = { how: e.how, note: e.note ?? null, quote: e.quote ?? null, by: e.by, at: e.at }
+        break
+      }
       case 'defect_waive': {
         const d = v.defects.get(e.defect)
         if (!d) { bad(`缺陷 ${e.defect} 不存在`); continue }
@@ -283,7 +290,7 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
       rollbacks: v.rollbacks.map((r) => ({ at: r.at, from: r.from, to: r.to, reason: r.reason, ref: r.ref ?? null })),
       downstream: v.downstream.map((d) => ({ target: d.target, result: d.result, evidence: d.evidence, by: d.confirmed?.by ?? null })),
       items: [...v.items.values()],
-      decisions: [...v.decisions.values()], changes: [...v.changes.values()], cases: [...v.cases.values()],
+      decisions: [...v.decisions.values()], changes: [...v.changes.values()], cases: [...v.cases.values()], reviews: [...v.reviews.values()],
       defects: [...v.defects.values()].map((d) => ({ ...d, days: dayDiff(d.at, d.closedAt ?? now), hours: Math.round(hours(d.at, d.closedAt ?? now)) })),
       createId: v.create.id, deployedToProduction: project.deploys.some((d) => d.env === 'production' && !['rollback', 'verify'].includes(d.action) && d.versions.includes(v.id)),
       conflicts: v.conflicts.map((c) => ({ id: c.e.id, type: c.e.type, at: c.e.at, by: c.e.by, why: c.why, branch: c.e.src?.branch ?? null, here: !!c.e.src?.here })),

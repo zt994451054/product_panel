@@ -22,7 +22,7 @@ const commit = (msg) => { sh('add', '-A'); sh('-c', 'user.name=validator', '-c',
 sh('init', '-q', '-b', 'main')
 sh('config', 'user.name', 'validator'); sh('config', 'user.email', 'validator@example.com')
 
-if (['S3', 'S4', 'S5', 'S7', 'S8', 'S9', 'S10', 'S11'].includes(scenario)) {
+if (['S3', 'S4', 'S5', 'S7', 'S8', 'S9', 'S10', 'S11', 'S12'].includes(scenario)) {
   execFileSync('node', [join(fixtures, 'seed-v1', 'apply.mjs'), panel], { stdio: 'inherit' })
 }
 // Later starting points are replayed through the panel tool, the same way a real project would record them.
@@ -49,6 +49,7 @@ const addCases = (at) => {
   const items = panelCmd('item', 'list', ...V).split('\n').map((l) => l.split(' | ')[0])
   panelCmd('whoami', '--set', 'xiaozhou')
   for (const [title, type, priority, i] of CASES) panelCmd('case', 'add', ...V, '--title', title, '--type', type, '--priority', priority, '--items', items[i], '--by', 'ai', '--at', `${at}T10:00`)
+  panelCmd('review', 'add', ...V, '--stage', 'test_design', '--perspective', '测试', '--reviewer', 'xiaowang', '--verdict', 'pass', '--summary', '对照需求和技术方案重新清点了特性点和分支，没有遗漏', '--by', 'ai', '--at', `${at}T14:00`)
   panelCmd('whoami', '--set', 'xiaolin')
 }
 if (scenario === 'S7') {
