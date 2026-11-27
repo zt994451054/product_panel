@@ -58,7 +58,7 @@ function pass(r, v, stage, d, signer = 'xiaolin') {
   if (stage === 'test_design') {
     for (const it of ver.items.filter((x) => x.status !== 'dropped' && !ver.cases.some((t) => t.items.includes(x.id)))) r.ok('case', 'add', '--version', v, '--title', '正常预约', '--priority', 'P0', '--type', 'api', '--items', it.id, '--by', 'ai', '--at', at('10'))
     if (!ver.reviews.some((x) => x.stage === 'test_design' && x.at >= ver.current.since)) r.ok('review', 'add', '--version', v, '--stage', 'test_design', '--perspective', '测试', '--reviewer', 'agent:独立会话', '--verdict', 'pass', '--by', 'ai', '--at', at('11'))
-    if (!ver.items.length && !ver.cases.length) r.ok('case', 'add', '--version', v, '--title', '修复点回归', '--priority', 'P0', '--type', 'api', '--note', '热修复的回归', '--by', 'ai', '--at', at('10'))
+    if (!ver.items.length && !ver.cases.length) r.ok('case', 'add', '--version', v, '--title', '修复点回归', '--priority', 'P0', '--type', 'api', '--note', '热修复的回归', '--by', 'ai', '--at', at('12'))
   }
   // The release gate wants every production acceptance case accepted by a person.
   if (stage === 'release') {
@@ -69,7 +69,7 @@ function pass(r, v, stage, d, signer = 'xiaolin') {
     }
   }
   const todo = ['dev', 'test'].includes(stage) ? ver.cases.filter((t) => t.type !== 'acceptance' && !['pass', 'waived'].includes(t.status)).map((t) => t.id) : []
-  if (todo.length) r.ok('case', 'result', '--version', v, '--case', todo.join(','), '--result', 'pass', '--actual', '接口返回 200', '--by', 'ai', '--at', at('10'))
+  if (todo.length) r.ok('case', 'result', '--version', v, '--case', todo.join(','), '--result', 'pass', '--actual', '接口返回 200', '--by', 'ai', '--at', at('13'))
   r.ok('stage', 'check', '--version', v, '--stage', stage, '--check', '条件|ok|依据|manual', '--by', 'ai', '--at', at('15'))
   r.ok('stage', 'request', '--version', v, '--stage', stage, '--to', signer, '--summary', '摘要', '--by', 'ai', '--at', at('16'))
   // The summary went to one person; another owner signing has not been shown it.
@@ -125,12 +125,50 @@ test('hotfix flow starts at tech and has five stages', () => {
   r.no(/热修复流程只用于/, 'version', 'new', '--version', 'v2.0.0', '--flow', 'hotfix', '--kind', 'major', '--goal', 'x', ...OWNERS, '--by', 'xiaolin')
   r.no(/补丁号/, 'version', 'new', '--version', 'v1.1.0', '--flow', 'hotfix', '--fixes', 'PROD-003', '--goal', 'x', ...OWNERS, '--by', 'xiaolin')
   r.no(/热修复流程只用于/, 'version', 'new', '--version', 'v1.0.1', '--flow', 'hotfix', '--goal', 'x', ...OWNERS, '--by', 'xiaolin')
-  newVersion(r, 'v1.0.1', '2026-10-01T09:00', ['--flow', 'hotfix', '--fixes', 'PROD-003'])
+  // What a hotfix fixes has to be registered, and how to handle it is a person's decision.
+  r.no(/生产缺陷 PROD-003 没有登记/, 'version', 'new', '--version', 'v1.0.1', '--flow', 'hotfix', '--fixes', 'PROD-003', '--goal', 'x', ...OWNERS, '--by', 'xiaolin')
+  const PO = ['prod', 'open', '--title', 'Safari 上取消按钮不显示', '--severity', 'P1', '--by', 'ai']
+  r.no(/没有 v0\.9\.0 上过生产的记录/, ...PO, '--found-version', 'v0.9.0')
+  assert.match(r.ok(...PO, '--found-version', 'v1.0.0', '--at', '2026-09-20T09:00'), /编号：PROD-\S+。严重程度 P1 现在只是建议/)
+  const pid = r.state().prods[0].id, H = ['version', 'new', '--version', 'v1.0.1', '--flow', 'hotfix', '--fixes', pid, '--goal', 'x', ...OWNERS, '--by', 'xiaolin']
+  assert.match(r.ok('status'), /生产缺陷：未修复 1 条（PROD-\S+ P1\? Safari 上取消按钮不显示：还没定怎么处理）。还没定怎么处理的/)
+  assert.match(r.ok('prod', 'list'), /P1（AI 建议，待确认） \| 还没定怎么处理 \| 发现于 v1\.0\.0/)
+  r.no(/还没有定怎么处理/, ...H)
+  const PD = ['prod', 'decide', '--prod', pid]
+  r.no(/不是在册成员/, ...PD, '--severity', 'P1', '--strategy', 'hotfix', '--quote', '马上修', '--by', 'ai')
+  r.no(/只用于 P0、P1/, ...PD, '--severity', 'P2', '--strategy', 'hotfix', '--quote', '马上修', '--by', 'xiaolin')
+  r.no(/要写明目标版本/, ...PD, '--severity', 'P2', '--strategy', 'product', '--quote', '下个版本带上', '--by', 'xiaolin')
+  r.ok(...PD, '--severity', 'P2', '--strategy', 'maintenance', '--quote', '不急，攒一攒再修', '--by', 'xiaolin', '--at', '2026-09-20T10:00')
+  assert.equal(r.state().prods[0].status, 'planned')
+  r.no(/定的处理方式是「纳入维护版本」，不是立即热修复/, ...H)
+  // A decision can be taken again; the later one counts.
+  assert.match(r.ok(...PD, '--severity', 'P1', '--strategy', 'hotfix', '--quote', '用户投诉多了，现在就修', '--by', 'xiaolin', '--at', '2026-09-21T10:00'), /version new --flow hotfix --fixes/)
+  newVersion(r, 'v1.0.1', '2026-10-01T09:00', ['--flow', 'hotfix', '--fixes', pid])
+  assert.equal(r.state().prods[0].status, 'fixing'); assert.deepEqual(r.state().prods[0].fixVersions, ['v1.0.1'])
+  assert.match(r.ok('prod', 'list'), /P1 \| 修复中 \| 发现于 v1\.0\.0，2026-09-20 \| 立即热修复，v1\.0\.1（xiaolin：「用户投诉多了，现在就修」）/)
+  // Not fixing it at all is also a person's call; a closed one cannot be decided again.
+  r.ok(...PO, '--found-version', 'v1.0.0', '--title', '导出按钮偶尔点两次才响应', '--at', '2026-10-01T09:30')
+  const p2 = r.state().prods[1].id
+  r.no(/不是在册成员/, 'prod', 'close', '--prod', p2, '--reason', '接受现状', '--quote', '这个不修了', '--by', 'ai')
+  r.ok('prod', 'close', '--prod', p2, '--reason', '接受现状', '--quote', '这个不修了', '--by', 'xiaolin', '--at', '2026-10-01T09:40')
+  r.no(/已经关闭/, 'prod', 'decide', '--prod', p2, '--severity', 'P3', '--strategy', 'maintenance', '--quote', '还是修吧', '--by', 'xiaolin', '--at', '2026-10-01T09:50')
+  assert.doesNotMatch(r.ok('status'), /导出按钮/)
   r.no(/只用于存量产品/, 'version', 'onboard', '--version', 'v1.0.1', '--stage', 'release', '--quote', '直接发', '--by', 'xiaolin')
   r.no(/阶段（热修复流程）/, 'stage', 'enter', '--version', 'v1.0.1', '--stage', 'requirements', '--by', 'ai')
   r.ok('stage', 'enter', '--version', 'v1.0.1', '--stage', 'tech', '--by', 'ai', '--at', '2026-10-01T10:00')
   const v = r.state().versions[0]
   assert.deepEqual(v.stages.map((s) => s.key), ['tech', 'test_design', 'dev', 'test', 'release']); assert.equal(v.kind, 'patch')
+  // The production defect is fixed the moment the version that fixes it is released: nobody sets that by hand.
+  const T = ['--version', 'v1.0.1', '--stage', 'tech']
+  r.ok('stage', 'check', ...T, '--check', '条件|ok|依据|manual', '--by', 'ai', '--at', '2026-10-01T15:00'); r.ok('stage', 'request', ...T, '--to', 'xiaolin', '--summary', '摘要', '--by', 'ai', '--at', '2026-10-01T16:00')
+  r.ok('stage', 'complete', ...T, '--signer', 'xiaolin', '--quote', '可以', '--by', 'ai', '--at', '2026-10-01T17:00')
+  ;['test_design', 'dev', 'test'].forEach((s, i) => pass(r, 'v1.0.1', s, 2 + i))
+  r.ok('deploy', '--env', 'production', '--action', 'deploy', '--versions', 'v1.0.1', '--build', 'b9', '--checked', '版本接口返回 b9', '--approved-by', 'xiaolin', '--quote', '发吧', '--by', 'ai', '--at', '2026-10-05T08:00')
+  pass(r, 'v1.0.1', 'release', 5)
+  const fixed = r.state().prods[0]
+  assert.equal(fixed.status, 'fixed'); assert.equal(fixed.fixedIn, 'v1.0.1')
+  assert.doesNotMatch(r.ok('status'), /生产缺陷：未修复/)
+  r.no(/不需要再开版本修它/, 'version', 'new', '--version', 'v1.0.2', '--flow', 'hotfix', '--fixes', fixed.id, '--goal', 'x', ...OWNERS, '--by', 'xiaolin')
 })
 
 test('rollback opens the target stage and invalidates signoffs in between', () => {

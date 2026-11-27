@@ -82,6 +82,11 @@ export function cockpitData(c) {
     if (from && LIVE.includes(from.status)) add([from.owners.product], '线上已回滚', from.id, `生产已从 ${r.from.join('、')} 回滚${r.version ? '到 ' + r.version : '，线上现在没有版本'}`, `${r.since.slice(5, 10)}${r.note ? '，' + r.note : ''}${r.ref ? '（' + r.ref + '）' : ''}。${from.id} 还没有发布完成，要决定下一步`,
       `${from.id} 上线后${r.ref ? '因为 ' + r.ref + ' ' : ''}回滚了。帮我梳理现在有哪几种处理办法（退回开发修复、修好后重新部署、其他），各自的代价是什么，我来决定。`)
   }
+  const prods = S.prods.map((p) => ({ ...p, at: loc(p.at), fixedAt: loc(p.fixedAt), decision: p.decision && { ...p.decision, at: loc(p.decision.at) }, closed: p.closed && { ...p.closed, at: loc(p.closed.at) } }))
+  for (const p of prods.filter((p) => p.status === 'undecided')) {
+    const owner = versions.find((v) => v.id === p.foundIn)?.owners.product
+    add(owner ? [owner] : everyone, '等你决定', null, `生产缺陷「${p.title}」还没定怎么处理`, `${p.id}，${p.at.slice(5, 10)} 在 ${p.foundIn} 上发现，AI 建议的严重程度是 ${p.severity}`, `生产缺陷 ${p.id}（${p.title}）还没定怎么处理。把影响范围、你建议的严重程度和三种处理方式各自的代价告诉我，我来定。`)
+  }
   for (const v of live) {
     if (v.waiting) add(v.waiting.to, '等你签收', v.id, `${v.id}「${v.current.name}」做完了，等你签收`, `已等 ${v.waiting.days} 天。${v.waiting.summary}`, `${v.id} 的${v.current.name}我来签收。先把本阶段的摘要和门控核对结果给我看，我看完再决定。`)
     for (const b of v.blocks) add([b.owner], '阻塞中', v.id, `${v.id} 被卡住 ${b.days} 天`, b.text, `${v.id} 现在被这件事卡住：${b.text}。帮我定位原因，先把结论和证据给我看，我确认后再改。`)
@@ -132,7 +137,7 @@ export function cockpitData(c) {
     product: S.project ?? { name: '未初始化', positioning: '' }, members: S.members,
     flows: FLOWS, stageName: STAGE_NAME, settings: { ...S.settings, history: S.settings.history.map((h) => ({ ...h, at: loc(h.at) })) },
     config: S.config.map((x) => ({ ...x, at: loc(x.at) })), modules: S.modules,
-    versions, online, deploys, inbox, recent, metrics,
+    versions, online, deploys, prods, inbox, recent, metrics,
     problems: c.all.problems, projectConflicts: S.projectConflicts, handbook: hb.entries, faq: hb.faq,
   }
 }

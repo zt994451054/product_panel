@@ -8,7 +8,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { git, isoIn, profilePaths, profileTemplate, readAll, readDefs, readProfile, writeEvent } from './lib/store.mjs'
 import { renderCockpit } from './lib/cockpit.mjs'
-import { CASE_STATUS, CASE_TYPE, CHANGE_IMPACT, CHANGE_TARGETS, CHANGE_TYPE, CONFIG_STATUS, DEFECT_FOUND, DEFECT_NEXT, DEFECT_STATUS, FIXED_HUMAN, FLOWS, ITEM_STATUS, MODES, STAGES, STAGE_NAME, dayIn, derive } from './lib/derive.mjs'
+import { CASE_STATUS, CASE_TYPE, CHANGE_IMPACT, CHANGE_TARGETS, CHANGE_TYPE, CONFIG_STATUS, DEFECT_FOUND, DEFECT_NEXT, DEFECT_STATUS, FIXED_HUMAN, FLOWS, ITEM_STATUS, MODES, PROD_STATUS, PROD_STRATEGY, STAGES, STAGE_NAME, dayIn, derive } from './lib/derive.mjs'
 
 class Fail extends Error {}
 const fail = (msg) => { throw new Fail(msg) }
@@ -56,7 +56,7 @@ function versionOf(c, f) {
  * compete for a number. Without a known operator the number is a short random code instead.
  */
 function nextId(c, prefix) {
-  const taken = new Set(c.all.events.map((e) => e.item ?? e.defect ?? e.dec ?? e.chg ?? e.tc ?? e.rv).filter(Boolean))
+  const taken = new Set(c.all.events.map((e) => e.item ?? e.defect ?? e.dec ?? e.chg ?? e.tc ?? e.rv ?? e.prod).filter(Boolean))
   if (c.me) {
     const mine = [...taken].filter((id) => id.startsWith(`${prefix}-${c.me}-`)).map((id) => Number(id.slice(prefix.length + c.me.length + 2))).filter(Number.isInteger)
     return `${prefix}-${c.me}-${String(Math.max(0, ...mine) + 1).padStart(3, '0')}`
@@ -67,6 +67,7 @@ function nextId(c, prefix) {
     if (!taken.has(id)) return id
   }
 }
+const prodOf = (c, f) => c.state.prods.find((x) => x.id === need(f, 'prod', '生产缺陷编号')) ?? fail(`没有生产缺陷 ${f.prod}。已登记：${c.state.prods.map((x) => x.id).join('、') || '（还没有）'}`)
 const itemOf = (v, f) => v.items.find((x) => x.id === need(f, 'item', '需求条目编号')) ?? fail(`${v.id} 没有需求条目 ${f.item}。已有：${v.items.map((x) => x.id).join('、') || '（还没有）'}`)
 const defectOf = (v, f) => v.defects.find((x) => x.id === need(f, 'defect', '缺陷编号')) ?? fail(`${v.id} 没有缺陷 ${f.defect}。已有：${v.defects.map((x) => x.id).join('、') || '（还没有）'}`)
 const changeOf = (v, f) => v.changes.find((x) => x.id === need(f, 'change', '变更编号')) ?? fail(`${v.id} 没有变更 ${f.change}。已有：${v.changes.map((x) => x.id).join('、') || '（还没有）'}`)
@@ -237,6 +238,13 @@ const commands = {
     const kind = oneOf(f.kind ?? byNumber, ['major', 'minor', 'patch'], '版本大小 --kind')
     if (flow === 'hotfix' && !c.state.versions.some((v) => v.status === 'released') && !c.state.deploys.some((d) => d.env === 'production')) fail('热修复流程只用于修已发布版本的生产缺陷，现在还没有已发布的版本，也没有生产部署记录。新功能用常规流程')
     if (flow === 'hotfix' && (kind !== 'patch' || byNumber !== 'patch' || !f.fixes)) fail('热修复流程只用于修已发布版本的生产缺陷：版本号必须是补丁号（如 v1.0.0 的热修复是 v1.0.1），并用 --fixes 写明修的生产缺陷编号。其他版本用常规流程')
+    // What a version says it fixes has to be on the books, with a person's decision on how to handle it.
+    for (const pid of list(f.fixes ?? '')) {
+      const p = c.state.prods.find((x) => x.id === pid) ?? fail(`生产缺陷 ${pid} 没有登记。先用 prod open 登记、prod decide 记下使用者定的处理方式。已登记：${c.state.prods.map((x) => x.id).join('、') || '（还没有）'}`)
+      if (['closed', 'fixed'].includes(p.status)) fail(`生产缺陷 ${pid} 现在是「${PROD_STATUS[p.status]}」，不需要再开版本修它`)
+      if (!p.decision) fail(`生产缺陷 ${pid}（${p.title}）还没有定怎么处理。处理方式和严重程度由使用者定，用 prod decide 记下他的原话后再建版本`)
+      if (flow === 'hotfix' && p.decision.strategy !== 'hotfix') fail(`生产缺陷 ${pid} 定的处理方式是「${PROD_STRATEGY[p.decision.strategy]}」，不是立即热修复。要改成热修复，请使用者重新决定并用 prod decide 记录`)
+    }
     return commit(c, id, { type: 'version_create', flow, kind, goal: f.goal ?? '待确认', base: f.base ?? null, branch: f.branch ?? null, planned_release: f.planned ?? null, owners, ...(f.fixes ? { fixes: list(f.fixes) } : {}) }, f)
   },
   'version update'(c, f) {
@@ -355,6 +363,32 @@ const commands = {
     // Recorded without a time, the event says "now"; for something done earlier outside the panel that bends the timeline.
     const late = !f.at && env === 'production' && action !== 'baseline' ? '\n发生时间记的是现在。这是事后补记的话，作废这条（event void）后带 --at 写实际发生的时间重记；实际时间不知道就问使用者。' : ''
     return commit(c, 'project', e, f) + late + (unchecked ? '\n线上版本标识还没核对：只知道「说是部署了」，不知道线上实际在跑哪个构建。拿到线上实际的版本标识后运行 deploy --env production --action verify --versions … --checked "怎么核对的、读到的标识"；在那之前状态里会一直提示。' : '')
+  },
+  'prod open'(c, f) {
+    const found = need(f, 'found-version', '在哪个线上版本发现的'), v = c.state.versions.find((x) => x.id === found)
+    const online = v ? v.status === 'released' || v.deployedToProduction : c.state.deploys.some((d) => d.env === 'production' && d.versions.includes(found))
+    if (!online) fail(v ? `${found} 还没有上过生产（没有生产部署记录）。测试环境发现的缺陷用 defect open 记到这个版本里` : `没有 ${found} 上过生产的记录。接入前就在线上的版本先用 deploy --action baseline 记录；版本号写错了就改正`)
+    if (v && v.status !== 'released' && v.current?.stage === 'release') fail(`${found} 还在「发布」阶段、没有交付签收。这时在生产上发现的缺陷记到本版本：defect open --found-in prod_verify 或 acceptance`)
+    const id = nextId(c, 'PROD')
+    return commit(c, 'project', { type: 'prod_open', prod: id, title: need(f, 'title', '一句话描述现象'), severity: oneOf(f.severity, ['P0', 'P1', 'P2', 'P3'], '严重程度 --severity'), found_version: found, ...pick(f, ['how', 'note']) }, f)
+      + `\n编号：${id}。严重程度 ${f.severity} 现在只是建议，怎么处理也还没定：把影响和三种处理方式（立即热修复 / 纳入维护版本 / 纳入产品版本）告诉使用者，他定了以后用 prod decide 记原话。现象、复现步骤、止血情况写在 foundation/product/production-bugs.md 里用这个编号的一节。`
+  },
+  'prod decide'(c, f) {
+    const p = prodOf(c, f), severity = oneOf(f.severity, ['P0', 'P1', 'P2', 'P3'], '使用者确认的严重程度 --severity'), strategy = oneOf(f.strategy, Object.keys(PROD_STRATEGY), '处理方式 --strategy')
+    if (strategy === 'hotfix' && !['P0', 'P1'].includes(severity)) fail('立即热修复只用于 P0、P1 的生产缺陷。P2、P3 纳入维护版本或产品版本；使用者认为确实要马上修的，先请他把严重程度定为 P0 或 P1')
+    if (f.target && !/^v\d+\.\d+\.\d+$/.test(f.target)) fail('目标版本格式应为 v1.2.3')
+    if (strategy === 'product' && !f.target) fail('纳入产品版本要写明目标版本 --target（如 v1.1.0）；还没定放哪个版本的，用 maintenance')
+    return commit(c, 'project', { type: 'prod_decide', prod: p.id, severity, strategy, ...(f.target ? { target: f.target } : {}), quote: need(f, 'quote', '使用者的原话'), ...pick(f, ['note']) }, f, { byMember: true })
+      + `\n${p.id}：${severity}，${PROD_STRATEGY[strategy]}${f.target ? '，目标版本 ' + f.target : ''}。` + (strategy === 'hotfix' ? `下一步按热修复流程建版本：version new --flow hotfix --fixes ${p.id}` : '修它的版本发布后，这条会自动变成「已修复」。') + '不管哪种处理方式，都要逐个核对未发布的版本有没有同样的缺陷。'
+  },
+  'prod close'(c, f) {
+    const p = prodOf(c, f)
+    if (p.status === 'fixed') fail(`${p.id} 已经随 ${p.fixedIn} 修复，不需要关闭`)
+    return commit(c, 'project', { type: 'prod_close', prod: p.id, reason: need(f, 'reason', '为什么不修：不是缺陷 / 重复 / 接受现状'), quote: need(f, 'quote', '使用者的原话') }, f, { byMember: true }) + `\n${p.id} 已关闭，不再修。`
+  },
+  'prod list'(c) {
+    const ps = c.state.prods
+    return ps.length ? ps.map((p) => `${p.id} | ${p.severity}${p.confirmed ? '' : '（AI 建议，待确认）'} | ${PROD_STATUS[p.status]} | 发现于 ${p.foundIn}，${dayIn(c.state.tz, p.at)} | ${p.decision ? `${PROD_STRATEGY[p.decision.strategy]}${p.fixVersions.length ? '，' + p.fixVersions.join('、') : p.decision.target ? '，目标 ' + p.decision.target : '，目标版本待定'}（${p.decision.by}：「${p.decision.quote}」）` : '处理方式待定'}${p.closed ? ` | ${p.closed.by}：「${p.closed.quote}」（${p.closed.reason}）` : ''} | ${p.title}`).join('\n') : '还没有登记生产缺陷。'
   },
   'item add'(c, f) {
     const v = versionOf(c, f), id = nextId(c, 'FEAT')
@@ -648,6 +682,8 @@ function statusText(c, only) {
     lines.push(`下一步：${step}。顺序是：登记成员 → 确认产品基本信息 → 新建第一个版本 → 确认版本与负责人`)
   }
   lines.push(l0.length ? `配置：必须最先完成的还差 ${l0.map((x) => x.name).join('、')}。完成前不能推进任何阶段` : `配置：必须项已就绪${l1.length ? ` · 会卡阶段的待办 ${l1.length} 项：${l1.map((x) => `${x.name}（${CS[x.status]}${STAGE_NAME[x.before] ? '，进入' + STAGE_NAME[x.before] + '前' : x.before === 'first_upload' ? '，第一次上传文件前' : ''}）`).join('、')}` : ''}${l2.length ? ` · 不阻断的 ${l2.length} 项未完成：${l2.map((x) => x.name).join('、')}` : ''}`)
+  const openProds = s.prods.filter((p) => !['fixed', 'closed'].includes(p.status))
+  if (openProds.length) lines.push(`生产缺陷：未修复 ${openProds.length} 条（${openProds.map((p) => `${p.id} ${p.severity}${p.confirmed ? '' : '?'} ${p.title}：${PROD_STATUS[p.status]}${p.fixVersions.length ? ' ' + p.fixVersions.join('、') : ''}`).join('；')}）${openProds.some((p) => !p.decision) ? '。还没定怎么处理的，严重程度和处理方式要使用者定（prod decide）' : ''}`)
   const on = s.modules.filter((m) => m.status === 'on').map((m) => ({ i18n: '多语言', planning: '产品规划', smoke: '冒烟测试' }[m.id]))
   if (on.length) lines.push(`已启用的可选模块：${on.join('、')}`)
   if (s.projectConflicts.length) lines.push(`⚠ 项目级记录有 ${s.projectConflicts.length} 条矛盾：`, ...s.projectConflicts.map((x) => `  - ${x.why}`))
@@ -758,6 +794,12 @@ const HELP = `用法：node tools/panel.mjs <命令> [--参数 值 ...]
   defect close --defect --verifier --quote --by                （人验收通过）
   defect waive --defect --scope --quote [--until --decision] --by   （--by 是豁免的成员）
   defect list
+  prod open --title --severity P0|P1|P2|P3 --found-version 线上版本 [--how 怎么发现的 --note] --by
+      （已发布版本在生产上的缺陷，项目级，编号 PROD-…；严重程度这时只是建议）
+  prod decide --prod --severity --strategy hotfix|maintenance|product [--target 版本] --quote --by
+      （严重程度和处理方式由使用者定，--by 是他本人；可以再记一次来改。修它的版本发布后自动变成已修复）
+  prod close --prod --reason --quote --by                      （不修了：不是缺陷、重复、接受现状；--by 是决定的成员）
+  prod list
   decision add --question --decision --quote [--refers-to --docs --replaces 旧决定编号] --by   （--by 是做决定的成员）
       （--quote 只放他说的话；「按建议」「可以」这类短话必须加 --refers-to 写明指的是上一条里的哪条建议；
         「你决定」「都行」「按规范来」不算决定，命令不记；推翻旧决定用 --replaces）

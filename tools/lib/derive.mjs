@@ -22,6 +22,8 @@ export const CHANGE_TARGETS = {
   requirements: '需求文档', 'design-spec': '产品设计', prototype: '原型', 'tech-solution': '技术方案', 'api-design': '接口设计', 'db-design': '数据库设计',
   release: '发布流程', 'release-items': '发布关键项', 'test-plan': '测试计划', 'test-cases': '测试用例', 'product-arch': '产品架构基线', 'tech-arch': '技术架构基线',
 }
+export const PROD_STATUS = { undecided: '还没定怎么处理', planned: '待修复', fixing: '修复中', fixed: '已修复', closed: '不修，已关闭' }
+export const PROD_STRATEGY = { hotfix: '立即热修复', maintenance: '纳入维护版本', product: '纳入产品版本' }
 export const DEFECT_FOUND = { self_test: '开发自测', test: '测试', prod_verify: '生产业务验证', acceptance: '生产验收' }
 export const MODES = ['auto', 'review_human', 'human'] // loosest to strictest
 export const DEFAULT_SETTINGS = { 'stall_days.standard': 14, 'stall_days.hotfix': 2 }
@@ -42,7 +44,7 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
   const hours = (a, b) => (Date.parse(b) - Date.parse(a)) / 3600000
   const later = (a, b) => (Date.parse(a) > Date.parse(b) ? a : b), earlier = (a, b) => (Date.parse(a) < Date.parse(b) ? a : b)
 
-  const project = { info: null, members: new Map(), settings: { ...DEFAULT_SETTINGS }, settingHistory: [], config: new Map(), modules: new Map(), deploys: [], conflicts: [] }
+  const project = { info: null, members: new Map(), settings: { ...DEFAULT_SETTINGS }, settingHistory: [], config: new Map(), modules: new Map(), deploys: [], prods: new Map(), conflicts: [] }
   const versions = new Map(), signoffs = []
   // Ledger numbers (requirement items, defects) are unique across the whole project, whatever version they sit in.
   const ledger = new Map()
@@ -77,6 +79,16 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
         case 'config_set': project.config.set(e.item, e); break
         case 'module_set': project.modules.set(e.module, e); break
         case 'deploy': project.deploys.push(e); break
+        // Production defects live at project level: they are found on a released version and fixed in another one.
+        case 'prod_open': if (project.prods.has(e.prod)) bad(`生产缺陷编号 ${e.prod} 已经登记过，这条没有生效`); else project.prods.set(e.prod, { id: e.prod, title: e.title, severity: e.severity, confirmed: false, foundIn: e.found_version, how: e.how ?? null, at: e.at, by: e.by, decision: null, closed: null }); break
+        case 'prod_decide': case 'prod_close': {
+          const p = project.prods.get(e.prod)
+          if (!p) bad(`生产缺陷 ${e.prod} 没有登记`)
+          else if (p.closed) bad(`生产缺陷 ${e.prod} 已经关闭，这条没有生效`)
+          else if (e.type === 'prod_close') p.closed = { by: e.by, quote: e.quote, reason: e.reason, at: e.at }
+          else { p.severity = e.severity; p.confirmed = true; p.decision = { strategy: e.strategy, target: e.target ?? null, by: e.by, quote: e.quote, at: e.at } }
+          break
+        }
       }
       continue
     }
@@ -325,6 +337,14 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
   const rel = out.filter((v) => v.releasedAt).sort((a, b) => Date.parse(b.releasedAt) - Date.parse(a.releasedAt))[0]
   const deployedNotReleased = out.filter((v) => !v.releasedAt && project.deploys.some((d) => d.env === 'production' && !['rollback', 'verify'].includes(d.action) && d.versions.includes(v.id))).map((v) => v.id)
 
+  /* ---------- production defects: the state follows the version that fixes them ---------- */
+  const prods = [...project.prods.values()].map((p) => {
+    const fixers = out.filter((v) => v.status !== 'abandoned' && (v.fixes.includes(p.id) || p.decision?.target === v.id)), done = fixers.find((v) => v.releasedAt)
+    const status = p.closed ? 'closed' : done ? 'fixed' : !p.decision ? 'undecided' : fixers.length ? 'fixing' : 'planned'
+    const end = p.closed?.at ?? done?.releasedAt ?? now
+    return { ...p, status, fixVersions: fixers.map((v) => v.id), fixedIn: done?.id ?? null, fixedAt: done?.releasedAt ?? null, days: dayDiff(p.at, end) }
+  })
+
   /* ---------- project-level lists ---------- */
   const type = project.info?.product_type ?? 'new'
   const config = defs.map((d) => {
@@ -342,7 +362,7 @@ export function derive(events, defs = [], { now = new Date().toISOString() } = {
     modules: [...project.modules.values()].map((m) => ({ id: m.module, status: m.status, by: m.by, at: m.at, quote: m.quote ?? null })),
     versions: out,
     online: { running, lastReleased: rel ? { version: rel.id, at: rel.releasedAt } : null, deployedNotReleased },
-    deploys: project.deploys.map(({ scope, src, ...d }) => d),
+    deploys: project.deploys.map(({ scope, src, ...d }) => d), prods,
     signoffs: signoffs.map((s) => ({ id: s.e.id, at: s.e.at, version: s.version, stage: s.e.stage, by: s.e.signoff.by, mode: s.e.signoff.mode, quote: s.e.signoff.quote ?? s.e.signoff.summary ?? null, recordedBy: s.e.recorded_by, waitHours: s.waitHours })),
     projectConflicts: project.conflicts.map((c) => ({ id: c.e.id, type: c.e.type, at: c.e.at, why: c.why })),
   }
