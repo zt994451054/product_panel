@@ -32,7 +32,7 @@
 
 1. `prod open --title "{现象}" --severity {你建议的严重程度} --found-version {发现版本} --by ai`，命令分配编号（`PROD-…`）。这时严重程度只是你的建议，`status` 会显示成「P1?」
 2. 在 `production-bugs.md` 用这个编号写一节：现象、影响范围、复现步骤、日志；止血情况；「影响的在途版本」——不管选哪种策略，都逐个核对每个未发布的版本（`status` 列出的，含挂起的）有没有同样的缺陷，写明处理，由使用者确认
-3. 使用者定了严重程度和处理策略后：`prod decide --prod {编号} --severity {他定的} --strategy hotfix|maintenance|product [--target {版本}] --quote "{原话}" --by {他本人}`。他改主意了就再记一次，以后一条为准
+3. 使用者定了严重程度和处理策略后：`prod decide --prod {编号} --severity {他定的} --strategy hotfix|maintenance|product [--target {版本}] --quote "{原话}" --by {他本人}`。他改主意了就再记一次，以后一条为准。严重程度和处理策略是两句话时，处理策略那句放 `--quote`，严重程度那句放 `--severity-quote`，不拼成一句
 4. 使用者决定不修（不是缺陷、重复、接受现状）：`prod close --prod {编号} --reason … --quote "{原话}" --by {他本人}`
 
 严重程度、处理策略、状态都不写在文档里：`prod list` 和 `status` 显示。修它的版本发布后，状态自动变成「已修复」，不用手工改。

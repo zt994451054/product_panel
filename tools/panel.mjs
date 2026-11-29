@@ -118,7 +118,7 @@ function autoChecks(v, stage, online) {
   if (stage === 'dev') {
     // Self-test is a recorded run, not a claim: every P0 case has to have passed once on the developer's build.
     const p0 = liveCases(v).filter((x) => x.priority === 'P0'), left = p0.filter((x) => !['pass', 'waived'].includes(x.status))
-    out.push({ text: 'P0 用例都有自测通过的记录', ok: !left.length, evidence: left.length ? `还没有自测通过记录：${left.map((x) => `${x.id}（${CASE_STATUS[x.status]}）`).join('、')}（case result；别人执行、你没看到过程的，请他逐条说结果，一次一条带 --quote 和 --by 他）` : `P0 用例 ${p0.length} 条，自测均已通过` })
+    out.push({ text: 'P0 用例都有自测通过的记录', ok: !left.length, evidence: left.length ? `还没有自测通过记录：${left.map((x) => `${x.id}（${CASE_STATUS[x.status]}）`).join('、')}（case result；这里只记开发自测。别人自测、你没看到过程的，请他逐条说结果，一次一条带 --quote 和 --by 他。测试人员的回归结果不记在这里：进入「测试」时这里的通过会全部退回需回归，留到进入「测试」后再记）` : `P0 用例 ${p0.length} 条，自测均已通过` })
   }
   if (stage === 'test') {
     const cs = liveCases(v), left = cs.filter((x) => !['pass', 'waived'].includes(x.status)), word = cs.filter((x) => x.status === 'pass' && x.runs.at(-1)?.quote)
@@ -391,7 +391,7 @@ const commands = {
     if (strategy === 'hotfix' && !['P0', 'P1'].includes(severity)) fail('立即热修复只用于 P0、P1 的生产缺陷。P2、P3 纳入维护版本或产品版本；使用者认为确实要马上修的，先请他把严重程度定为 P0 或 P1')
     if (f.target && !/^v\d+\.\d+\.\d+$/.test(f.target)) fail('目标版本格式应为 v1.2.3')
     if (strategy === 'product' && !f.target) fail('纳入产品版本要写明目标版本 --target（如 v1.1.0）；还没定放哪个版本的，用 maintenance')
-    return commit(c, 'project', { type: 'prod_decide', prod: p.id, ...(severity ? { severity } : {}), strategy, ...(f.target ? { target: f.target } : {}), quote: need(f, 'quote', '使用者的原话'), ...pick(f, ['note']) }, f, { byMember: true })
+    return commit(c, 'project', { type: 'prod_decide', prod: p.id, ...(severity ? { severity } : {}), strategy, ...(f.target ? { target: f.target } : {}), quote: need(f, 'quote', '使用者的原话'), ...pick(f, ['note']), ...(severity && f['severity-quote'] ? { severity_quote: f['severity-quote'] } : {}) }, f, { byMember: true })
       + `\n${p.id}：${severity ?? `严重程度使用者还没说（${p.severity} 仍是你的建议）`}，${PROD_STRATEGY[strategy]}${f.target ? '，目标版本 ' + f.target : ''}。` + (strategy === 'hotfix' ? `下一步按热修复流程建版本：version new --flow hotfix --fixes ${p.id}` : '修它的版本发布后，这条会自动变成「已修复」。') + '不管哪种处理方式，都要逐个核对未发布的版本有没有同样的缺陷。'
   },
   'prod close'(c, f) {
@@ -888,7 +888,7 @@ const HELP = `用法：node tools/panel.mjs <命令> [--参数 值 ...]
   defect list
   prod open --title --severity P0|P1|P2|P3 --found-version 线上版本 [--how 怎么发现的 --note] --by   （版本还没标已发布时要 --confirmed-by --quote：使用者确认真实用户已在用）
       （已发布版本在生产上的缺陷，项目级，编号 PROD-…；严重程度这时只是建议）
-  prod decide --prod [--severity 使用者说了才填] --strategy hotfix|maintenance|product [--target 版本] --quote --by
+  prod decide --prod [--severity 使用者说了才填 --severity-quote 严重程度是另一句话时] --strategy hotfix|maintenance|product [--target 版本] --quote --by
       （严重程度和处理方式由使用者定，--by 是他本人；可以再记一次来改。修它的版本发布后自动变成已修复）
   prod close --prod --reason --quote --by                      （不修了：不是缺陷、重复、接受现状；--by 是决定的成员）
   prod list
