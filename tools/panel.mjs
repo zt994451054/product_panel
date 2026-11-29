@@ -731,7 +731,7 @@ const familiarOf = (f) => list(f.familiar).map((d) => oneOf(d, Object.keys(FAMIL
 const STAGE_FIELDS = { requirements: ['product'], design: ['product'], tech: ['frontend', 'backend'], dev: ['frontend', 'backend'], test_design: ['testing'], test: ['testing'], release: [] }
 function familiarText(s, id) {
   const m = s.members.find((x) => x.id === id)
-  if (!m.familiar?.length) return '熟悉的领域：没记（按都熟悉对待；合适的时候问一次，用 member update --familiar 记下）'
+  if (!m.familiar?.length) return '熟悉的领域：没记（按都熟悉对待；合适的时候问一次，这一问也算进当轮的 4 个问题里；用 member update --familiar 记下）'
   // Only what happened after the list was last set counts, so answering "no" (re-recording the same list) stops the hint.
   const since = Date.parse(m.familiarAt), acts = new Map()
   const add = (fields, at) => { if (Date.parse(at) > since && fields.length && !fields.some((d) => m.familiar.includes(d))) { const k = fields.map((d) => FAMILIAR[d]).join('或'); acts.set(k, (acts.get(k) ?? 0) + 1) } }
