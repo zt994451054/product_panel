@@ -97,7 +97,7 @@ function reviewState(v, stage) {
   const rs = v.current?.stage === stage ? v.reviews.filter((r) => r.stage === stage && Date.parse(r.at) >= Date.parse(v.current.since)) : []
   const last = [...new Map(rs.map((r) => [r.perspective, r])).values()], failing = last.filter((r) => r.verdict === 'fail')
   const open = rs.flatMap((r) => r.findings.filter((x) => !x.resolved).map((x) => `${r.id} 第 ${x.n} 条`))
-  const why = !rs.length ? '进入本阶段后还没有评审记录（review add）' : failing.length ? `评审结论是不通过：${failing.map((r) => `${r.id}（${r.perspective}）`).join('、')}，改完要再评一轮` : open.length ? `还有没处理的评审意见：${open.join('、')}（review resolve）` : ''
+  const why = !rs.length ? '进入本阶段后还没有评审记录（review add）。进入本阶段之前的评审不算；等不到人时可以另起一个没参与编写的独立会话或子 agent 来评' : failing.length ? `评审结论是不通过：${failing.map((r) => `${r.id}（${r.perspective}）`).join('、')}，改完要再评一轮` : open.length ? `还有没处理的评审意见：${open.join('、')}（review resolve）` : ''
   return { rs, last, ok: !why, why, text: `${last.length} 个视角评审通过（${last.map((r) => `${r.perspective}：${r.id}`).join('，')}），${rs.reduce((n, r) => n + r.findings.length, 0)} 条意见都已处理` }
 }
 const MODE_NAME = { human: '人工签收', review_human: '评审后人工签收', auto: '评审团自动放行' }
@@ -118,7 +118,7 @@ function autoChecks(v, stage, online) {
   if (stage === 'dev') {
     // Self-test is a recorded run, not a claim: every P0 case has to have passed once on the developer's build.
     const p0 = liveCases(v).filter((x) => x.priority === 'P0'), left = p0.filter((x) => !['pass', 'waived'].includes(x.status))
-    out.push({ text: 'P0 用例都有自测通过的记录', ok: !left.length, evidence: left.length ? `还没有自测通过记录：${left.map((x) => `${x.id}（${CASE_STATUS[x.status]}）`).join('、')}（case result）` : `P0 用例 ${p0.length} 条，自测均已通过` })
+    out.push({ text: 'P0 用例都有自测通过的记录', ok: !left.length, evidence: left.length ? `还没有自测通过记录：${left.map((x) => `${x.id}（${CASE_STATUS[x.status]}）`).join('、')}（case result；别人执行、你没看到过程的，请他逐条说结果，一次一条带 --quote 和 --by 他）` : `P0 用例 ${p0.length} 条，自测均已通过` })
   }
   if (stage === 'test') {
     const cs = liveCases(v), left = cs.filter((x) => !['pass', 'waived'].includes(x.status)), word = cs.filter((x) => x.status === 'pass' && x.runs.at(-1)?.quote)
@@ -165,9 +165,10 @@ function commit(c, scope, fields, f, { byMember = false, freeBy = false } = {}) 
   // One sentence answers one thing. A sentence already recorded for a different kind of decision was said about that,
   // not about this; very short answers ("同意") are too common to tell apart and are left alone.
   const gone = new Set(c.all.events.filter((e) => e.type === 'void').map((e) => e.target))
-  for (const q of quotesOf(fields).filter((q) => q.length >= 10)) {
-    const used = c.all.events.find((e) => e.type !== fields.type && !gone.has(e.id) && quotesOf(e).includes(q))
-    if (used) fail(`「${q}」这句话已经记作另一件事的原话（${used.at.slice(0, 10)} 的 ${used.type}）。一句话只对应一件事：针对现在这件事重新问使用者，用他这次的回答；他没有回答就不记`)
+  // "按建议" is the same sentence every time it is said; what it answers is named by --refers-to instead.
+  for (const q of quotesOf(fields).filter((q) => q.length >= 10 && !fields.refers_to)) {
+    const used = c.all.events.find((e) => e.type !== fields.type && !e.refers_to && !gone.has(e.id) && quotesOf(e).includes(q))
+    if (used) fail(`「${q}」这句话已经记作另一件事的原话（${used.at.slice(0, 10)} 的 ${used.type}）。一句话只对应一件事：针对现在这件事重新问使用者，用他这次的回答；他没有回答就不记。他这次说的确实还是这句「按建议」类的话时，决定用 decision add --refers-to 写明指的是哪条建议`)
   }
   const event = { ...fields, ...(owner && fields.type !== 'version_create' ? { create: owner.createId } : {}), at, by, ...(f.backfill ? { backfill: f.backfill } : {}) }
   const trial = { ...event, id: 'trial', scope, recorded_at: nowIso, recorded_by: '-', ...(scope === 'project' ? {} : { version: scope }), src: { branch: '本次写入', state: 'uncommitted' } }
@@ -223,7 +224,13 @@ const commands = {
     if (level === 'L0' && status === 'skipped') fail('必须最先完成的配置项不能暂不填')
     if (item.id === 'version_owners' && status === 'confirmed' && !c.state.versions.length) fail('还没有任何版本。先按 SOP-06 新建第一个版本并登记负责人（version new），再确认这一项')
     if (f.owner) member(c, f.owner, '归属人')
-    return commit(c, 'project', { type: 'config_set', item: item.id, status, ...pick(f, ['quote', 'note', 'owner', 'due']) }, f, { byMember: status === 'confirmed' })
+    const vague = item.id === 'product_info' && status === 'confirmed' && /待确认/.test(c.state.project?.positioning ?? '') ? '\n产品定位还是「待确认」：使用者说了面向谁、解决什么问题后，用 project update --positioning 补上。' : ''
+    return commit(c, 'project', { type: 'config_set', item: item.id, status, ...pick(f, ['quote', 'note', 'owner', 'due']) }, f, { byMember: status === 'confirmed' }) + vague
+  },
+  'project update'(c, f) {
+    const set = pick(f, ['name', 'positioning'])
+    if (!Object.keys(set).length) fail('要改什么：--name 产品名，--positioning 一句话定位')
+    return commit(c, 'project', { type: 'project_update', set, quote: need(f, 'quote', '使用者原话') }, f, { byMember: true })
   },
   'module set'(c, f) { return commit(c, 'project', { type: 'module_set', module: oneOf(f.module, ['i18n', 'planning', 'smoke'], '模块'), status: oneOf(f.status, ['on', 'off', 'declined'], '状态'), quote: need(f, 'quote', '使用者原话') }, f, { byMember: true }) },
 
@@ -817,6 +824,7 @@ const HELP = `用法：node tools/panel.mjs <命令> [--参数 值 ...]
 
 项目
   init --name --type new|legacy [--positioning --timezone] --by
+  project update [--name --positioning] --quote --by            （改产品名或一句话定位；--by 是说这句话的成员）
   member add --id --name --role --domains product,engineering,testing,ops [--familiar product,frontend,backend,testing,ops,owner] --by
   member update --id [--name --role --domains --familiar --quote] --by
       （--familiar 是这位成员熟悉的领域，只影响怎么向他说明，不影响谁能签收；不写就按都熟悉对待）

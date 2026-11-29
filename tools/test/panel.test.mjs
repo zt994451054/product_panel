@@ -657,6 +657,15 @@ test('one sentence cannot be recorded as the quote for two different decisions',
   const a = r.ok('item', 'add', ...V, '--name', '甲', '--priority', 'P0', '--by', 'ai').match(/编号：(\S+?)（/)[1], b = r.ok('item', 'add', ...V, '--name', '乙', '--priority', 'P1', '--by', 'ai').match(/编号：(\S+?)（/)[1]
   for (const id of [a, b]) r.ok('item', 'confirm', ...V, '--item', id, '--quote', '甲和乙这两条都确认，照这样做', '--by', 'xiaolin')
   r.ok('deploy', '--env', 'production', '--action', 'deploy', '--versions', 'v1.0.0', '--build', 'b1', '--approved-by', 'xiaolin', '--quote', '可以', '--by', 'ai')
+  // "Go with your suggestion" is the same sentence every time; a decision that names the suggestion it answers may carry it.
+  const follow = '不清楚，你按推荐的来'
+  r.ok('config', 'set', '--item', 'market_research', '--status', 'skipped', '--note', '先不做', '--quote', follow, '--by', 'xiaolin')
+  r.no(/这句话已经记作另一件事的原话.*--refers-to/, 'version', 'update', ...V, '--goal', '又一个目标', '--quote', follow, '--by', 'xiaolin')
+  r.ok('decision', 'add', ...V, '--question', '取消截止时间', '--decision', '开始前 2 小时', '--quote', follow, '--refers-to', '上一条消息第 1 条建议：开始前 2 小时', '--by', 'xiaolin')
+  // The one-line positioning can be filled in later, in the person's words.
+  r.no(/不是在册成员/, 'project', 'update', '--positioning', '让小店自助预约', '--quote', '面向小店，解决预约', '--by', 'ai')
+  r.ok('project', 'update', '--positioning', '让小店的客户自助预约', '--quote', '面向小店，让客户自己约时段', '--by', 'xiaolin')
+  assert.equal(r.state().project.positioning, '让小店的客户自助预约')
   // A voided record frees its sentence: the corrected record may quote it again.
   const id = r.state().versions[0].events.find((e) => e.type === 'version_update').id
   r.ok('event', 'void', '--target', id, '--reason', '记错了', '--by', 'ai')

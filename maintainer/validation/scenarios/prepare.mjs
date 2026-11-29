@@ -52,6 +52,8 @@ const addCases = (at) => {
   panelCmd('review', 'add', ...V, '--stage', 'test_design', '--perspective', '测试', '--reviewer', 'xiaowang', '--verdict', 'pass', '--summary', '对照需求和技术方案重新清点了特性点和分支，没有遗漏', '--by', 'ai', '--at', `${at}T14:00`)
   panelCmd('whoami', '--set', 'xiaolin')
 }
+// S2 explores an existing codebase that sits next to the panel.
+if (scenario === 'S2') cpSync(join(fixtures, 'legacy-shop'), join(base, 'legacy-shop'), { recursive: true })
 if (scenario === 'S7') {
   addCases('2026-10-27')
   signoff('test_design', '2026-10-28', 'xiaozhou', '用例确认')
